@@ -32,6 +32,11 @@ from .keyframe import KeyFrame
 from .frame import Frame
 from .map_point import MapPoint
 from .rotation_histogram import RotationHistogram
+from .ksi_hooks import (
+    ksi_accept_sp_fallback,
+    ksi_gate_projection_candidate,
+    match_frame_pair,
+)
 
 from pyslam.utilities.geom_2views import computeF12, check_dist_epipolar_line
 from pyslam.utilities.logging import Printer
@@ -237,21 +242,11 @@ def _search_frame_by_projection(
             if do_check_stereo_reproj_err and not ok_errs_ur[h]:
                 continue
 
-            if use_sem_gate:
-                cur_cls = int(cur_sem_class[kd_idx])
-                if cur_cls != mp_sem_cls:
-                    if (
-                        mp_sem_cls >= 0
-                        and cur_cls == -1
-                        and Parameters.kKsiAllowSpFallbackOnUnmasked
-                        and cur_des_sp is not None
-                        and getattr(p_ref, "des_sp", None) is not None
-                    ):
-                        d_sp = p_ref.min_des_sp_distance(cur_des_sp[kd_idx])
-                        if d_sp < fb_dist:
-                            fb_dist = d_sp
-                            fb_k_idx = kd_idx
-                    continue
+            ok_sem, fb_dist, fb_k_idx = ksi_gate_projection_candidate(
+                use_sem_gate, cur_sem_class, cur_des_sp, kd_idx, p_ref, mp_sem_cls, fb_dist, fb_k_idx
+            )
+            if not ok_sem:
+                continue
 
             descriptor_dist = p_ref.min_des_distance(cur_des[kd_idx])
             if descriptor_dist < best_dist:
@@ -259,7 +254,7 @@ def _search_frame_by_projection(
                 best_k_idx = kd_idx
                 best_ref_idx = ref_idx
 
-        if best_k_idx == -1 and fb_k_idx != -1 and fb_dist < Parameters.kKsiSpFallbackDistScale * max_descriptor_distance:
+        if ksi_accept_sp_fallback(best_k_idx, fb_k_idx, fb_dist, max_descriptor_distance):
             best_k_idx = fb_k_idx
             best_ref_idx = ref_idx
             best_dist = fb_dist
@@ -388,21 +383,11 @@ def _search_keyframe_by_projection(
             if (kp_level < predicted_level - 1) or (kp_level > predicted_level + 1):
                 continue
 
-            if use_sem_gate:
-                cur_cls = int(cur_sem_class[idx2])
-                if cur_cls != mp_sem_cls:
-                    if (
-                        mp_sem_cls >= 0
-                        and cur_cls == -1
-                        and Parameters.kKsiAllowSpFallbackOnUnmasked
-                        and cur_des_sp is not None
-                        and getattr(mp, "des_sp", None) is not None
-                    ):
-                        d_sp = mp.min_des_sp_distance(cur_des_sp[idx2])
-                        if d_sp < fb_dist:
-                            fb_dist = d_sp
-                            fb_k_idx = idx2
-                    continue
+            ok_sem, fb_dist, fb_k_idx = ksi_gate_projection_candidate(
+                use_sem_gate, cur_sem_class, cur_des_sp, idx2, mp, mp_sem_cls, fb_dist, fb_k_idx
+            )
+            if not ok_sem:
+                continue
 
             descriptor_dist = mp.min_des_distance(f_cur.des[idx2])
 
@@ -416,7 +401,7 @@ def _search_keyframe_by_projection(
                 best_dist2 = descriptor_dist
                 best_level2 = kp_level
 
-        if best_k_idx == -1 and fb_k_idx != -1 and fb_dist < Parameters.kKsiSpFallbackDistScale * max_descriptor_distance:
+        if ksi_accept_sp_fallback(best_k_idx, fb_k_idx, fb_dist, max_descriptor_distance):
             best_k_idx = fb_k_idx
             best_dist = fb_dist
             best_level = f_cur.octaves[fb_k_idx]
@@ -522,21 +507,11 @@ def _search_map_by_projection(
             if (kp_level < predicted_level - 1) or (kp_level > predicted_level):
                 continue
 
-            if use_sem_gate:
-                cur_cls = int(cur_sem_class[kd_idx])
-                if cur_cls != mp_sem_cls:
-                    if (
-                        mp_sem_cls >= 0
-                        and cur_cls == -1
-                        and Parameters.kKsiAllowSpFallbackOnUnmasked
-                        and cur_des_sp is not None
-                        and getattr(p, "des_sp", None) is not None
-                    ):
-                        d_sp = p.min_des_sp_distance(cur_des_sp[kd_idx])
-                        if d_sp < fb_dist:
-                            fb_dist = d_sp
-                            fb_k_idx = kd_idx
-                    continue
+            ok_sem, fb_dist, fb_k_idx = ksi_gate_projection_candidate(
+                use_sem_gate, cur_sem_class, cur_des_sp, kd_idx, p, mp_sem_cls, fb_dist, fb_k_idx
+            )
+            if not ok_sem:
+                continue
 
             descriptor_dist = p.min_des_distance(cur_des[kd_idx])
 
@@ -550,7 +525,7 @@ def _search_map_by_projection(
                 best_dist2 = descriptor_dist
                 best_level2 = kp_level
 
-        if best_k_idx == -1 and fb_k_idx != -1 and fb_dist < Parameters.kKsiSpFallbackDistScale * max_descriptor_distance:
+        if ksi_accept_sp_fallback(best_k_idx, fb_k_idx, fb_dist, max_descriptor_distance):
             best_k_idx = fb_k_idx
             best_dist = fb_dist
             best_level = cur_octaves[fb_k_idx]
@@ -1230,21 +1205,12 @@ def _search_frame_for_triangulation(
     if idxs1 is None or idxs2 is None:
         timerMatch = Timer()
         timerMatch.start()
-        matching_result = FeatureTrackerShared.feature_matcher.match(
-            kf1.img,
-            kf2.img,
-            kf1.des,
-            kf2.des,
-            kps1=kf1.kps,
-            kps2=kf2.kps,
-            scores1=getattr(kf1, "kps_scores", None),
-            scores2=getattr(kf2, "kps_scores", None),
-            sem_idx1=getattr(kf1, "kps_sem_idx", None),
-            sem_idx2=getattr(kf2, "kps_sem_idx", None),
-            sem_cls1=getattr(kf1, "kps_sem_class", None),
-            sem_cls2=getattr(kf2, "kps_sem_class", None),
-            shape1=(kf1.camera.height, kf1.camera.width) if kf1.camera is not None else None,
-            shape2=(kf2.camera.height, kf2.camera.width) if kf2.camera is not None else None,
+        matching_result = match_frame_pair(
+            FeatureTrackerShared.feature_matcher,
+            kf1,
+            kf2,
+            update_conf1=False,
+            update_conf2=False,
         )
         idxs1, idxs2 = matching_result.idxs1, matching_result.idxs2
         if __debug__:

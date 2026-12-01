@@ -1079,41 +1079,17 @@ class SuperGlueMatcher(FeatureMatcher):
         )
         self.ksi_match_mode = str(kwargs.get("ksi_match_mode", "unified")).lower()
         self.default_shape = (540, 960)
-        import sys
-        from pathlib import Path
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.torch_device = device
-        ksi_root = os.environ.get("KSI_ROOT", "").strip()
-        if not ksi_root:
-            for p in [
-                Path(__file__).resolve().parents[2] / "third_party" / "KSI",
-                Path(__file__).resolve().parents[3] / "KSI",
-                Path.home() / "research" / "KSI",
-            ]:
-                if p.is_dir():
-                    ksi_root = str(p)
-                    break
-        if not ksi_root:
-            ksi_root = os.path.expanduser("~/research/KSI")
-        if ksi_root not in sys.path:
-            sys.path.insert(0, ksi_root)
-        orig_load = torch.load
-        def _mapped_load(*a, **k):
-            k.setdefault("map_location", device)
-            return orig_load(*a, **k)
-        prev_cwd = os.getcwd()
-        try:
-            torch.load = _mapped_load
-            os.chdir(ksi_root)
+        from .feature_ksi import load_in_ksi_context
+
+        def _load_superglue(_root: str):
             from models.superglue import SuperGlue
-            self.matcher = SuperGlue({
-                "weights": "outdoor",
-                "sinkhorn_iterations": 20,
-                "match_threshold": 0.2,
-            }).eval().to(device)
-        finally:
-            os.chdir(prev_cwd)
-            torch.load = orig_load
+            return SuperGlue(
+                {"weights": "outdoor", "sinkhorn_iterations": 20, "match_threshold": 0.2}
+            ).eval().to(device)
+
+        self.matcher = load_in_ksi_context(device, _load_superglue)
         self.matcher_name = f"SuperGlueMatcher ({self.ksi_match_mode})"
         Printer.green(f"matcher: {self.matcher_name}, device: {device}")
 

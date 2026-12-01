@@ -27,6 +27,7 @@ import ujson as json
 
 from pyslam.utilities.geometry import poseRt, add_ones, normalize_vector, normalize_vector2
 from pyslam.slam.feature_tracker_shared import FeatureTrackerShared
+from pyslam.slam.ksi_hooks import medoid_descriptor
 from pyslam.utilities.logging import Printer
 from pyslam.config_parameters import Parameters
 
@@ -787,35 +788,20 @@ class MapPoint(MapPointBase):
         else:
             descriptors = [kf.des[idx] for kf, idx in observations if not kf.is_bad()]
 
-        N = len(descriptors)
-        if N >= 2:
-            D = np.array(
-                [FeatureTrackerShared.descriptor_distances(d, descriptors) for d in descriptors]
-            )
-            median_distances = np.median(D, axis=1)
-            best_idx = np.argmin(median_distances)
+        best_des = medoid_descriptor(descriptors, FeatureTrackerShared.descriptor_distances)
+        if best_des is not None:
             with self._lock_features:
-                self.des = descriptors[best_idx].copy()
-        elif N == 1:
-            # Single descriptor case - just use it
-            with self._lock_features:
-                self.des = descriptors[0].copy()
+                self.des = best_des
 
         sp_descriptors = [
             kf.des_sp[idx]
             for kf, idx in observations
             if not kf.is_bad() and getattr(kf, "des_sp", None) is not None and idx < len(kf.des_sp)
         ]
-        if len(sp_descriptors) >= 2:
-            D_sp = np.array(
-                [FeatureTrackerShared.descriptor_distances(d, sp_descriptors) for d in sp_descriptors]
-            )
-            best_sp = int(np.argmin(np.median(D_sp, axis=1)))
+        best_des_sp = medoid_descriptor(sp_descriptors, FeatureTrackerShared.descriptor_distances)
+        if best_des_sp is not None:
             with self._lock_features:
-                self.des_sp = sp_descriptors[best_sp].copy()
-        elif len(sp_descriptors) == 1:
-            with self._lock_features:
-                self.des_sp = sp_descriptors[0].copy()
+                self.des_sp = best_des_sp
 
     def update_semantics(self, semantic_fusion_method, force=False):
         skip = False

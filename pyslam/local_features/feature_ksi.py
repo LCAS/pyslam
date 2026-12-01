@@ -70,7 +70,7 @@ _OFFSETS_5X5 = np.array(
 )
 
 
-def _resolve_ksi_root() -> str:
+def resolve_ksi_root() -> str:
     env = os.environ.get("KSI_ROOT", "").strip()
     if env:
         return os.path.expanduser(env)
@@ -78,12 +78,50 @@ def _resolve_ksi_root() -> str:
     candidates = [
         here.parent.parent / "third_party" / "KSI",
         here.parent.parent.parent / "third_party" / "KSI",
+        here.parent.parent.parent / "KSI",
         Path.home() / "research" / "KSI",
     ]
     for c in candidates:
         if c.is_dir():
             return str(c)
     return str(candidates[0])
+
+
+_resolve_ksi_root = resolve_ksi_root
+
+
+def load_in_ksi_context(device: torch.device, loader_fn, ksi_root: str | None = None):
+    """Run loader_fn inside KSI_ROOT on sys.path with device-mapped torch.load."""
+    root = ksi_root or resolve_ksi_root()
+    if not os.path.isdir(root):
+        raise FileNotFoundError(
+            f"KSI repo not found at {root} (set KSI_ROOT env var)"
+        )
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+    orig_torch_load = torch.load
+
+    def _mapped_load(*args, **kwargs):
+        kwargs.setdefault("map_location", device)
+        return orig_torch_load(*args, **kwargs)
+
+    prev_cwd = os.getcwd()
+    try:
+        torch.load = _mapped_load
+        os.chdir(root)
+        return loader_fn(root)
+    finally:
+        os.chdir(prev_cwd)
+        torch.load = orig_torch_load
+
+
+def _dynamic_keep_mask(
+    dyn_m: np.ndarray, pts_xy: np.ndarray, enabled: bool
+) -> np.ndarray | None:
+    if not enabled or len(dyn_m) == 0 or len(pts_xy) == 0:
+        return None
+    return ~(assign_nearest_masks_exact(dyn_m, pts_xy, max_dist=2.0) >= 0)
 
 
 def assign_nearest_masks_exact(
@@ -246,24 +284,7 @@ class KSIFeature2D(BaseFeature2D):
         self._load_models()
 
     def _load_models(self) -> None:
-        if not os.path.isdir(self.ksi_root):
-            raise FileNotFoundError(
-                f"KSI repo not found at {self.ksi_root} (set KSI_ROOT env var)"
-            )
-        if self.ksi_root not in sys.path:
-            sys.path.insert(0, self.ksi_root)
-
-        orig_torch_load = torch.load
-
-        def _mapped_load(*args, **kwargs):
-            kwargs.setdefault("map_location", self.device)
-            return orig_torch_load(*args, **kwargs)
-
-        prev_cwd = os.getcwd()
-        try:
-            torch.load = _mapped_load
-            os.chdir(self.ksi_root)
-
+        def _init(root: str) -> None:
             from models.superpoint import SuperPoint
 
             sp_cfg = {
@@ -278,7 +299,7 @@ class KSIFeature2D(BaseFeature2D):
             if self.use_semantics:
                 from ultralytics import YOLO
 
-                yolo_path = os.path.join(self.ksi_root, "models/weights/yolo.pt")
+                yolo_path = os.path.join(root, "models/weights/yolo.pt")
                 self.yolo = YOLO(yolo_path)
                 try:
                     self.yolo.to(self.yolo_device)
@@ -292,9 +313,8 @@ class KSIFeature2D(BaseFeature2D):
                 f"device={self.device}, yolo_device={self.yolo_device}, "
                 f"classes={self.yolo_classes})"
             )
-        finally:
-            os.chdir(prev_cwd)
-            torch.load = orig_torch_load
+
+        load_in_ksi_context(self.device, _init, self.ksi_root)
 
     def _compute_masks(
         self, frame_bgr: np.ndarray, height: int, width: int
@@ -447,11 +467,11 @@ class KSIFeature2D(BaseFeature2D):
                 static_m, static_cls, static_conf, dyn_m, dyn_cls, dyn_conf = (
                     self._compute_masks(yolo_bgr, height, width)
                 )
+                filter_dyn = self.filter_dynamic and not legacy_faulty
                 if self.fast_extractor:
                     pts_xy, scores, desc_nd = self._run_superpoint_backbone(gray)
-                    if self.filter_dynamic and not legacy_faulty and len(dyn_m) > 0 and len(pts_xy) > 0:
-                        on_dyn = assign_nearest_masks_exact(dyn_m, pts_xy, max_dist=2.0) >= 0
-                        keep = ~on_dyn
+                    keep = _dynamic_keep_mask(dyn_m, pts_xy, filter_dyn)
+                    if keep is not None:
                         pts_xy = pts_xy[keep].reshape(-1, 2)
                         scores = scores[keep]
                         desc_nd = desc_nd[torch.from_numpy(keep).to(desc_nd.device)]
@@ -485,9 +505,8 @@ class KSIFeature2D(BaseFeature2D):
                         des = np.zeros((0, 256), dtype=np.float32)
                         des_sp = np.zeros((0, 256), dtype=np.float32)
                     sem_indexes = out["indexes"][0].detach().cpu().numpy().astype(np.int32).reshape(-1)
-                    if self.filter_dynamic and not legacy_faulty and len(dyn_m) > 0 and len(pts_xy) > 0:
-                        on_dyn = assign_nearest_masks_exact(dyn_m, pts_xy, max_dist=2.0) >= 0
-                        keep = ~on_dyn
+                    keep = _dynamic_keep_mask(dyn_m, pts_xy, filter_dyn)
+                    if keep is not None:
                         pts_xy = pts_xy[keep].reshape(-1, 2)
                         scores = scores[keep]
                         des = np.ascontiguousarray(des[keep], dtype=np.float32)

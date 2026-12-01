@@ -37,6 +37,7 @@ from pyslam.config_parameters import Parameters
 from .camera import Camera, PinholeCamera
 from .camera_pose import CameraPose
 from .feature_tracker_shared import FeatureTrackerShared
+from .ksi_hooks import init_empty_frame_arrays, init_frame_ksi_metadata, match_frame_pair
 
 from pyslam.utilities.geometry import add_ones, poseRt
 from pyslam.utilities.geom_triangulation import triangulate_normalized_points
@@ -534,28 +535,10 @@ class Frame(FrameBase):
                 )
 
             # convert from a list of keypoints to arrays of points, octaves, sizes
+            _fd = getattr(getattr(FeatureTrackerShared.feature_tracker, "feature_manager", None), "_feature_detector", None)
             if self.kps is not None and len(self.kps) > 0:
                 self.kps_scores = np.ascontiguousarray([x.response for x in self.kps], dtype=np.float32)
-                _fd = getattr(getattr(FeatureTrackerShared.feature_tracker, "feature_manager", None), "_feature_detector", None)
-                _fd_idx = getattr(_fd, "last_sem_indexes", None)
-                if _fd_idx is not None and len(_fd_idx) == len(self.kps):
-                    self.kps_sem_idx = np.ascontiguousarray(np.asarray(_fd_idx, dtype=np.int32))
-                    self.kps_on_instance = (self.kps_sem_idx >= 0).astype(np.uint8)
-                _fd_cls = getattr(_fd, "last_sem_classes", None)
-                if _fd_cls is not None and len(_fd_cls) == len(self.kps):
-                    self.kps_sem_class = np.ascontiguousarray(np.asarray(_fd_cls, dtype=np.int32))
-                _fd_conf = getattr(_fd, "last_sem_confs", None)
-                if _fd_conf is not None and len(_fd_conf) == len(self.kps):
-                    self.kps_sem_conf = np.ascontiguousarray(np.asarray(_fd_conf, dtype=np.float32))
-                _fd_des_sp = getattr(_fd, "last_des_sp", None)
-                if _fd_des_sp is not None and len(_fd_des_sp) == len(self.kps):
-                    self.des_sp = np.ascontiguousarray(np.asarray(_fd_des_sp, dtype=np.float32))
-                _fd_kps_sem = getattr(_fd, "last_kps_sem", None)
-                if _fd_kps_sem is not None and len(_fd_kps_sem) == len(self.kps):
-                    self.kps_sem = np.ascontiguousarray(np.asarray(_fd_kps_sem, dtype=np.float32).copy())
-                _fd_w = getattr(_fd, "last_sem_weight", None)
-                if _fd_w is not None and len(_fd_w) == len(self.kps):
-                    self.kps_sem_weight = np.ascontiguousarray(np.asarray(_fd_w, dtype=np.float32))
+                init_frame_ksi_metadata(self, _fd, len(self.kps))
                 kps_data = np.ascontiguousarray(
                     [[x.pt[0], x.pt[1], x.octave, x.size, x.angle] for x in self.kps],
                     dtype=np.float32,
@@ -576,36 +559,7 @@ class Frame(FrameBase):
                 self.points = np.full(num_kps, None, dtype=object)  # init map points
                 self.outliers = np.full(num_kps, False, dtype=bool)
             elif self.kps is not None:
-                self.kps = np.zeros((0, 2), dtype=np.float32)
-                self.kpsu = np.zeros((0, 2), dtype=np.float32)
-                self.kpsn = np.zeros((0, 2), dtype=np.float32)
-                self.kps_scores = np.zeros((0,), dtype=np.float32)
-                self.octaves = np.zeros((0,), dtype=np.uint8)
-                self.sizes = np.zeros((0,), dtype=np.float32)
-                self.angles = np.zeros((0,), dtype=np.float32)
-                self.points = np.empty((0,), dtype=object)
-                self.outliers = np.zeros((0,), dtype=bool)
-                if depth is not None or img_right is not None:
-                    self.depths = np.zeros((0,), dtype=float)
-                    self.kps_ur = np.zeros((0,), dtype=float)
-                _fd = getattr(getattr(FeatureTrackerShared.feature_tracker, "feature_manager", None), "_feature_detector", None)
-                if getattr(_fd, "last_sem_indexes", None) is not None:
-                    self.kps_sem_idx = np.zeros((0,), dtype=np.int32)
-                    self.kps_on_instance = np.zeros((0,), dtype=np.uint8)
-                if getattr(_fd, "last_sem_classes", None) is not None:
-                    self.kps_sem_class = np.zeros((0,), dtype=np.int32)
-                if getattr(_fd, "last_sem_confs", None) is not None:
-                    self.kps_sem_conf = np.zeros((0,), dtype=np.float32)
-                _fd_des_sp = getattr(_fd, "last_des_sp", None)
-                if _fd_des_sp is not None:
-                    des_dim = _fd_des_sp.shape[1] if getattr(_fd_des_sp, "ndim", 0) == 2 else 256
-                    self.des_sp = np.zeros((0, des_dim), dtype=np.float32)
-                _fd_kps_sem = getattr(_fd, "last_kps_sem", None)
-                if _fd_kps_sem is not None:
-                    sem_dim = _fd_kps_sem.shape[1] if getattr(_fd_kps_sem, "ndim", 0) == 2 else 3
-                    self.kps_sem = np.zeros((0, sem_dim), dtype=np.float32)
-                if getattr(_fd, "last_sem_weight", None) is not None:
-                    self.kps_sem_weight = np.zeros((0,), dtype=np.float32)
+                init_empty_frame_arrays(self, _fd, depth is not None or img_right is not None)
 
             if self.kps_r is not None:
                 kps_data_r = np.ascontiguousarray(
@@ -1732,29 +1686,7 @@ def are_map_points_visible(
 # match frames f1 and f2
 # out: a vector of match index pairs [idx1[i],idx2[i]] such that the keypoint f1.kps[idx1[i]] is matched with f2.kps[idx2[i]]
 def match_frames(f1: Frame, f2: Frame, ratio_test=None):
-    matching_result = FeatureTrackerShared.feature_matcher.match(
-        f1.img,
-        f2.img,
-        f1.des,
-        f2.des,
-        kps1=f1.kps,
-        kps2=f2.kps,
-        ratio_test=ratio_test,
-        scores1=getattr(f1, "kps_scores", None),
-        scores2=getattr(f2, "kps_scores", None),
-        sem_idx1=getattr(f1, "kps_sem_idx", None),
-        sem_idx2=getattr(f2, "kps_sem_idx", None),
-        sem_cls1=getattr(f1, "kps_sem_class", None),
-        sem_cls2=getattr(f2, "kps_sem_class", None),
-        shape1=(f1.camera.height, f1.camera.width) if f1.camera is not None else None,
-        shape2=(f2.camera.height, f2.camera.width) if f2.camera is not None else None,
-    )
-    if getattr(matching_result, "match_confs", None) is not None:
-        if hasattr(f1, "update_match_confs"):
-            f1.update_match_confs(matching_result.idxs1, matching_result.match_confs)
-        if hasattr(f2, "update_match_confs"):
-            f2.update_match_confs(matching_result.idxs2, matching_result.match_confs)
-    return matching_result
+    return match_frame_pair(FeatureTrackerShared.feature_matcher, f1, f2, ratio_test=ratio_test)
 
 
 def _filter_keyframes_geometrically(
@@ -1813,26 +1745,15 @@ def compute_frame_matches_threading(
         """Match function that returns results instead of writing to shared dict"""
         kf1, kf2 = kf_pair
         try:
-            matching_result = FeatureTrackerShared.feature_matcher.match(
-                kf1.img,
-                kf2.img,
-                kf1.des,
-                kf2.des,
-                kps1=kf1.kps,
-                kps2=kf2.kps,
+            matching_result = match_frame_pair(
+                FeatureTrackerShared.feature_matcher,
+                kf1,
+                kf2,
                 ratio_test=ratio_test,
-                scores1=getattr(kf1, "kps_scores", None),
-                scores2=getattr(kf2, "kps_scores", None),
-                sem_idx1=getattr(kf1, "kps_sem_idx", None),
-                sem_idx2=getattr(kf2, "kps_sem_idx", None),
-                sem_cls1=getattr(kf1, "kps_sem_class", None),
-                sem_cls2=getattr(kf2, "kps_sem_class", None),
-                shape1=(kf1.camera.height, kf1.camera.width) if kf1.camera is not None else None,
-                shape2=(kf2.camera.height, kf2.camera.width) if kf2.camera is not None else None,
+                update_conf1=True,
+                update_conf2=False,
             )
             idxs1, idxs2 = matching_result.idxs1, matching_result.idxs2
-            if getattr(matching_result, "match_confs", None) is not None and hasattr(kf1, "update_match_confs"):
-                kf1.update_match_confs(idxs1, matching_result.match_confs)
             # Convert to numpy arrays only once, avoid unnecessary copies
             if idxs1 is not None and len(idxs1) > 0:
                 idxs1 = np.asarray(idxs1, dtype=np.int32)
@@ -1933,26 +1854,15 @@ def compute_frame_matches(
         # Do serial computation (optimized)
         for kf in geometrically_valid_frames:
             try:
-                matching_result = FeatureTrackerShared.feature_matcher.match(
-                    target_frame.img,
-                    kf.img,
-                    target_frame.des,
-                    kf.des,
-                    kps1=target_frame.kps,
-                    kps2=kf.kps,
+                matching_result = match_frame_pair(
+                    FeatureTrackerShared.feature_matcher,
+                    target_frame,
+                    kf,
                     ratio_test=ratio_test,
-                    scores1=getattr(target_frame, "kps_scores", None),
-                    scores2=getattr(kf, "kps_scores", None),
-                    sem_idx1=getattr(target_frame, "kps_sem_idx", None),
-                    sem_idx2=getattr(kf, "kps_sem_idx", None),
-                    sem_cls1=getattr(target_frame, "kps_sem_class", None),
-                    sem_cls2=getattr(kf, "kps_sem_class", None),
-                    shape1=(target_frame.camera.height, target_frame.camera.width) if target_frame.camera is not None else None,
-                    shape2=(kf.camera.height, kf.camera.width) if kf.camera is not None else None,
+                    update_conf1=True,
+                    update_conf2=False,
                 )
                 idxs1, idxs2 = matching_result.idxs1, matching_result.idxs2
-                if getattr(matching_result, "match_confs", None) is not None and hasattr(target_frame, "update_match_confs"):
-                    target_frame.update_match_confs(idxs1, matching_result.match_confs)
                 # Convert to numpy arrays efficiently
                 if idxs1 is not None and len(idxs1) > 0:
                     idxs1 = np.asarray(idxs1, dtype=np.int32)
