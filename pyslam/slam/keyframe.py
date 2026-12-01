@@ -326,6 +326,13 @@ class KeyFrame(Frame, KeyFrameGraph):
         self.kps_sem = (
             frame.kps_sem
         )  # [sem]antic keypoint information       [NxD] where D is the semantic information length
+        self.kps_scores = getattr(frame, "kps_scores", None)
+        self.kps_sem_idx = getattr(frame, "kps_sem_idx", None)
+        self.kps_sem_class = getattr(frame, "kps_sem_class", None)
+        self.kps_sem_conf = getattr(frame, "kps_sem_conf", None)
+        self.kps_on_instance = getattr(frame, "kps_on_instance", None)
+        self.kps_sem_weight = getattr(frame, "kps_sem_weight", None)
+        self.des_sp = getattr(frame, "des_sp", None)
         self.octaves = frame.octaves  # keypoint octaves                      [Nx1]
         self.sizes = frame.sizes  # keypoint sizes                        [Nx1]
         self.angles = frame.angles  # keypoint angles                       [Nx1]

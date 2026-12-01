@@ -461,8 +461,9 @@ class LocalMapping:
                     self.timer_large_BA.refresh()
                     LocalMapping.print(f"large BA timing: {self.timer_large_BA.last_elapsed}")
 
-            # launch local bundle adjustment
-            self.local_BA()
+            # launch local bundle adjustment (gated for Pure VO mode)
+            if Parameters.kUseLocalBA:
+                self.local_BA()
 
             if (
                 kUseLargeWindowBA

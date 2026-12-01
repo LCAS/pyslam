@@ -183,7 +183,7 @@ if __name__ == "__main__":
             config.feature_tracker_config_name
         )  # Override the feature tracker configuration from the `settings` file
     if (
-        config.num_features_to_extract > 0
+        config.num_features_to_extract != 0
     ):  # Check if we set `FeatureTrackerConfig.nFeatures` in the `settings` file
         Printer.yellow(
             "Setting feature_tracker_config num_features from settings: ",
@@ -487,24 +487,26 @@ if __name__ == "__main__":
     # compute metrics on the estimated final trajectory
     try:
         est_poses, timestamps, ids = slam.get_final_trajectory()
-        is_final = not dataset.is_ok
-        assoc_timestamps, assoc_est_poses, assoc_gt_poses = find_poses_associations(
-            timestamps, est_poses, gt_timestamps, gt_poses
-        )
-        ape_stats, T_gt_est = eval_ate(
-            poses_est=assoc_est_poses,
-            poses_gt=assoc_gt_poses,
-            frame_ids=ids,
-            curr_frame_id=img_id,
-            is_final=is_final,
-            is_monocular=is_monocular,
-            save_dir=metrics_save_dir,
-        )
-        Printer.green(f"EVO stats: {json.dumps(ape_stats, indent=4)}")
-
         if final_trajectory_writer:
             final_trajectory_writer.write_full_trajectory(est_poses, timestamps)
             final_trajectory_writer.close_file()
+        is_final = not dataset.is_ok
+        if len(est_poses) > 0:
+            assoc_timestamps, assoc_est_poses, assoc_gt_poses = find_poses_associations(
+                timestamps, est_poses, gt_timestamps, gt_poses
+            )
+            ape_stats, T_gt_est = eval_ate(
+                poses_est=assoc_est_poses,
+                poses_gt=assoc_gt_poses,
+                frame_ids=ids,
+                curr_frame_id=img_id,
+                is_final=is_final,
+                is_monocular=is_monocular,
+                save_dir=metrics_save_dir,
+            )
+            Printer.green(f"EVO stats: {json.dumps(ape_stats, indent=4)}")
+        else:
+            Printer.yellow("WARN: empty final trajectory; skipping eval_ate")
 
         other_metrics_file_path = os.path.join(metrics_save_dir, "other_metrics_info.txt")
         with open(other_metrics_file_path, "w") as f:

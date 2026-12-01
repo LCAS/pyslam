@@ -144,6 +144,13 @@ class Slam(object):
 
         if slam_mode == SlamMode.SLAM:
             self.init_semantic_mapping(semantic_mapping_config, headless=headless)
+            if (
+                Parameters.kUseSemanticsInOptimization
+                and SemanticMappingShared.get_semantic_weight is None
+            ):
+                from pyslam.local_features.ksi_semantic_weight import ksi_observation_weight
+
+                SemanticMappingShared.get_semantic_weight = ksi_observation_weight
             self.init_volumetric_integrator()  # should be after semantic mapping since it uses the semantic mapping
             self.init_loop_closing(loop_detector_config, headless=headless)
 
@@ -318,7 +325,19 @@ class Slam(object):
         Returns:
             None
         """
-        return self.tracking.track(img, img_right, depth, img_id, timestamp, mask, mask_right)
+        ret = self.tracking.track(img, img_right, depth, img_id, timestamp, mask, mask_right)
+        if os.environ.get("KSI_R6_METRIC"):
+            t = self.tracking
+            st = t.state.name if t.state is not None else "NONE"
+            mk = t.num_matched_kps if t.num_matched_kps is not None else -1
+            ni = t.num_inliers if t.num_inliers is not None else -1
+            mp = t.num_matched_map_points if t.num_matched_map_points is not None else -1
+            print(
+                f"[R6 METRIC] frame={img_id} ts={timestamp if timestamp is not None else -1} "
+                f"state={st} matches={mk} inliers={ni} map_points={mp}",
+                flush=True,
+            )
+        return ret
 
     def set_tracking_state(self, state: SlamState):
         self.tracking.state = state
@@ -595,6 +614,8 @@ class Slam(object):
         # keyframes.sort(key=lambda kf: kf.id)
         # print(f'keyframes: {[kf.id for kf in keyframes]}')
         first_keyframe = self.map.get_first_keyframe()
+        if first_keyframe is None:
+            return poses, timestamps, ids
 
         # Transform all keyframes so that the first keyframe is at the origin.
         # After a loop closure the first keyframe might not be at the origin.

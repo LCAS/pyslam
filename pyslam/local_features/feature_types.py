@@ -68,6 +68,8 @@ class FeatureDetectorTypes(SerializableEnum):
     LIGHTGLUESIFT = 26  # To be used with LightGlue
     XFEAT = 27  # [end-to-end] joint detector-descriptor - "XFeat: Accelerated Features for Lightweight Image Matching"
     KEYNETAFFNETHARDNET = 28  # [kornia-based] Convenience module, which implements KeyNet detector + AffNet + HardNet descriptor. "Key.Net: Keypoint Detection by Handcrafted and Learned CNN Filters"
+    KSI = 29  # [end-to-end] joint detector-descriptor with semantic integration - "KSI: Keypoint Semantic Integration" (LCAS)
+    KSI_SP = 30  # [end-to-end] matched LCAS/KSI SuperPoint without semantic fusion
 
 
 @register_class
@@ -108,6 +110,8 @@ class FeatureDescriptorTypes(SerializableEnum):
     LIGHTGLUESIFT = 31  # To be used with LightGlue
     XFEAT = 32  # [end-to-end] joint detector-descriptor - "XFeat: Accelerated Features for Lightweight Image Matching"
     KEYNETAFFNETHARDNET = 33  # [kornia-based] Convenience module, which implements KeyNet detector + AffNet + HardNet descriptor. "Key.Net: Keypoint Detection by Handcrafted and Learned CNN Filters"
+    KSI = 35  # [end-to-end] joint detector-descriptor with semantic integration - "KSI: Keypoint Semantic Integration" (LCAS)
+    KSI_SP = 36  # [end-to-end] matched LCAS/KSI SuperPoint without semantic fusion
     # MAST3R             = 34  # "Grounding Image Matching in 3D with MASt3R"
     # NOTE: The extraction of independent descriptors from a single image does not make sense for the MASt3R/DUST3R model. The model ground the image matching in a 3D context defined by two images of the same place.
 
@@ -139,6 +143,8 @@ class FeatureInfo(object):
         FeatureDetectorTypes.ALIKED,
         FeatureDetectorTypes.LIGHTGLUESIFT,
         FeatureDetectorTypes.KEYNETAFFNETHARDNET,
+        FeatureDetectorTypes.KSI,
+        FeatureDetectorTypes.KSI_SP,
     )
     for detector_type in custom_detector_types:
         need_mask_management[detector_type] = True
@@ -181,6 +187,11 @@ class FeatureInfo(object):
     #
     norm_type[FeatureDescriptorTypes.SUPERPOINT] = cv2.NORM_L2
     max_descriptor_distance[FeatureDescriptorTypes.SUPERPOINT] = 2.878  # SUPERPOINT
+    #
+    norm_type[FeatureDescriptorTypes.KSI] = cv2.NORM_L2
+    max_descriptor_distance[FeatureDescriptorTypes.KSI] = 2.878  # KSI (semantic SuperPoint)
+    norm_type[FeatureDescriptorTypes.KSI_SP] = cv2.NORM_L2
+    max_descriptor_distance[FeatureDescriptorTypes.KSI_SP] = 2.878  # KSI_SP (matched SuperPoint)
     #
     norm_type[FeatureDescriptorTypes.XFEAT] = cv2.NORM_L2
     max_descriptor_distance[FeatureDescriptorTypes.XFEAT] = 1.9877  # XFEAT

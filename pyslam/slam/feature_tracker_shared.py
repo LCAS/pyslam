@@ -94,10 +94,15 @@ class FeatureTrackerShared:
         FeatureTrackerShared.oriented_features = feature_tracker.feature_manager.oriented_features
 
         # For the following guys we need to store the images since they need them at each matching step
+        import os as _os
         if FeatureTrackerShared.feature_matcher is not None and (
             FeatureTrackerShared.feature_matcher.matcher_type == FeatureMatcherTypes.LIGHTGLUE
             or FeatureTrackerShared.feature_matcher.matcher_type == FeatureMatcherTypes.XFEAT
             or FeatureTrackerShared.feature_matcher.matcher_type == FeatureMatcherTypes.LOFTR
+            or (
+                FeatureTrackerShared.feature_matcher.matcher_type == FeatureMatcherTypes.SUPERGLUE
+                and _os.environ.get("KSI_STORE_IMGS") == "1"
+            )
         ):
             Frame.is_store_imgs = True
 

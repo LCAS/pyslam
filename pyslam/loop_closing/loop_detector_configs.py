@@ -49,6 +49,7 @@ from .loop_detector_vpr import (
 from .loop_detector_vlad import LoopDetectorVlad
 from .global_feature_megaloc import GlobalFeatureMegaloc
 from .loop_detector_vocabulary import (
+    VocabularyData,
     DBow3OrbVocabularyData,
     DBow2OrbVocabularyData,
     VladOrbVocabularyData,
@@ -197,6 +198,31 @@ class LoopDetectorConfigs:
         local_descriptor_aggregation_type=LocalDescriptorAggregationType.VLAD,
         vocabulary_data=VladOrbVocabularyData(),
     )  # Must be a vocabulary built with the adopted local descriptor type
+
+    # KSI-bench loop-closure integration (VLAD over the SLAM front-end descriptors).
+    _KSI_VLAD_DIR = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "data", "vlad_vocab")
+    )
+    VLAD_SUPERPOINT = dict(
+        global_descriptor_type=GlobalDescriptorType.VLAD,
+        local_feature_manager_config=None,
+        local_descriptor_aggregation_type=LocalDescriptorAggregationType.VLAD,
+        vocabulary_data=VocabularyData(
+            vocab_file_path=os.path.join(_KSI_VLAD_DIR, "vlad_superpoint_c8.pt"),
+            descriptor_type=FeatureDescriptorTypes.SUPERPOINT,
+            descriptor_dimension=256,
+        ),
+    )
+    VLAD_KSI = dict(
+        global_descriptor_type=GlobalDescriptorType.VLAD,
+        local_feature_manager_config=None,
+        local_descriptor_aggregation_type=LocalDescriptorAggregationType.VLAD,
+        vocabulary_data=VocabularyData(
+            vocab_file_path=os.path.join(_KSI_VLAD_DIR, "vlad_ksi_c8.pt"),
+            descriptor_type=FeatureDescriptorTypes.KSI,
+            descriptor_dimension=256,
+        ),
+    )
 
     OBINDEX2 = dict(
         global_descriptor_type=GlobalDescriptorType.OBINDEX2,

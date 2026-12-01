@@ -351,8 +351,12 @@ class Tracking:
     def track_previous_frame(self, f_ref: Frame, f_cur: Frame):
         print(">>>> tracking previous frame ...")
         is_search_frame_by_projection_failure = False
+        use_proj_flag = (
+            Parameters.kUseSearchFrameByProjection and not Parameters.kUseEssentialMatrixFitting
+        )
+        use_motion_flag = Parameters.kUseMotionModel or use_proj_flag
         use_search_frame_by_projection = (
-            self.motion_model.is_ok and kUseSearchFrameByProjection and kUseMotionModel
+            self.motion_model.is_ok and use_proj_flag and use_motion_flag
         )
 
         if use_search_frame_by_projection:
@@ -498,14 +502,35 @@ class Tracking:
 
         des_ref = f_ref.des[idxs_ref_map_points]
         kps_ref = f_ref.kps[idxs_ref_map_points]
+        _s_ref = getattr(f_ref, "kps_scores", None)
+        scores_ref = _s_ref[idxs_ref_map_points] if _s_ref is not None else None
+        _sem_ref = getattr(f_ref, "kps_sem_idx", None)
+        sem_ref = _sem_ref[idxs_ref_map_points] if _sem_ref is not None else None
+        _cls_ref = getattr(f_ref, "kps_sem_class", None)
+        cls_ref = _cls_ref[idxs_ref_map_points] if _cls_ref is not None else None
         des_cur = f_cur.des
         kps_cur = f_cur.kps
         matching_result = FeatureTrackerShared.feature_matcher.match(
-            f_cur.img, f_ref.img, des_cur, des_ref, kps1=kps_cur, kps2=kps_ref
+            f_cur.img,
+            f_ref.img,
+            des_cur,
+            des_ref,
+            kps1=kps_cur,
+            kps2=kps_ref,
+            scores1=getattr(f_cur, "kps_scores", None),
+            scores2=scores_ref,
+            sem_idx1=getattr(f_cur, "kps_sem_idx", None),
+            sem_idx2=sem_ref,
+            sem_cls1=getattr(f_cur, "kps_sem_class", None),
+            sem_cls2=cls_ref,
+            shape1=(f_cur.camera.height, f_cur.camera.width) if f_cur.camera is not None else None,
+            shape2=(f_ref.camera.height, f_ref.camera.width) if f_ref.camera is not None else None,
         )
         matching_result.idxs2 = idxs_ref_map_points[
             matching_result.idxs2
         ]  # map back to the original reference keypoints
+        if getattr(matching_result, "match_confs", None) is not None and hasattr(f_cur, "update_match_confs"):
+            f_cur.update_match_confs(matching_result.idxs1, matching_result.match_confs)
 
         self.timer_match.refresh()
         idxs_cur = (
@@ -831,7 +856,7 @@ class Tracking:
         if not Parameters.kLocalMappingOnSeparateThread:
             if self.sensor_type != SensorType.MONOCULAR:
                 # NOTE: in single-threaded mode, is_local_mapping_idle is always True => cond1b always Trye => too many keyframes
-                self.min_frames_between_kfs = 3
+                self.min_frames_between_kfs = Parameters.kMinFramesBetweenKeyframesSingleThread
 
         # condition 1a: more than "max_frames_between_kfs" have passed from last keyframe insertion
         cond1a = f_cur.id >= (self.kf_last.id + self.max_frames_between_kfs)
@@ -841,11 +866,20 @@ class Tracking:
             f_cur.id >= (self.kf_last.id + self.min_frames_between_kfs)
         ) and is_local_mapping_idle
 
-        # condition 1c: tracking is weak 1 with non-monocular sensors
-        cond1c = (self.sensor_type != SensorType.MONOCULAR) and (
+        # condition 1c: gate close-point refill by min_frames_between_kfs in single-thread mode,
+        # while keeping emergency weak-tracking KF insertion immediate so turns never starve.
+        enough_kf_gap = (
+            True
+            if Parameters.kLocalMappingOnSeparateThread
+            else f_cur.id >= (self.kf_last.id + self.min_frames_between_kfs)
+        )
+        weak_ref_tracking = (
             num_f_cur_tracked_points
             < num_kf_ref_tracked_points * Parameters.kThNewKfRefRatioNonMonocular
-            or is_need_to_insert_close
+            or num_f_cur_tracked_points < Parameters.kNumMinPointsForNewKf * 2
+        )
+        cond1c = (self.sensor_type != SensorType.MONOCULAR) and (
+            weak_ref_tracking or (is_need_to_insert_close and enough_kf_gap)
         )
 
         # condition 1d: tracking image coverage is weak

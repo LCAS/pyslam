@@ -70,6 +70,13 @@ class LoopDetectorTaskType(Enum):
     LOAD = 6
 
 
+from .b2_signature import (
+    compute_b2_sem_sig,
+    b2_layout_similarity,
+    compute_b2_sem_sig_3d,
+    b2_sig3d_similarity,
+)
+
 # keyframe (picklable) data that are needed for loop detection
 class LoopDetectKeyframeData:
     def __init__(self, keyframe: KeyFrame = None, img=None):
@@ -82,6 +89,18 @@ class LoopDetectKeyframeData:
         self.des = keyframe.des if keyframe is not None else []
 
         self.img = img if img is not None else (keyframe.img if keyframe is not None else None)
+        _cam = getattr(keyframe, "camera", None) if keyframe is not None else None
+        _shape = (int(_cam.height), int(_cam.width)) if _cam is not None else None
+        _w = getattr(keyframe, "kps_sem_weight", None) if keyframe is not None else None
+        _si = getattr(keyframe, "kps_sem_idx", None) if keyframe is not None else None
+        self.sem_sig = compute_b2_sem_sig(self.kps, _w, self.img, kps_sem_idx=_si, shape=_shape)
+        _depths = getattr(keyframe, "depths", None) if keyframe is not None else None
+        if _cam is not None and _depths is not None:
+            self.sem_sig_3d = compute_b2_sem_sig_3d(
+                self.kps, _w, _depths, _cam.fx, _cam.fy, _cam.cx, _cam.cy, kps_sem_idx=_si
+            )
+        else:
+            self.sem_sig_3d = None
 
         # NOTE: The kid is not actually used for the processing in this whole file
         if isinstance(keyframe, KeyFrame):

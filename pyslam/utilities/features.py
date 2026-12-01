@@ -199,7 +199,7 @@ def descriptor_sigma_mad_v2(des1, des2, descriptor_distances=l2_distances):
 
 # keep the first 'self.num_features' best features
 def sat_num_features(kps, des=None, num_features=Parameters.kNumFeatures):
-    if len(kps) > num_features:
+    if num_features > 0 and len(kps) > num_features:
         # keep the features with the best response
         if des is None:
             kps = sorted(kps, key=lambda x: x.response, reverse=True)[:num_features]

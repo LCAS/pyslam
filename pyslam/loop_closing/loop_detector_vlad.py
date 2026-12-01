@@ -159,6 +159,12 @@ class LoopDetectorVlad(LoopDetectorBase):
         frame_id = keyframe.id
 
         self.map_frame_id_to_img[keyframe.id] = keyframe.img
+        if not hasattr(self, "map_frame_id_to_sem_sig"):
+            self.map_frame_id_to_sem_sig = {}
+        if not hasattr(self, "map_frame_id_to_sem_sig_3d"):
+            self.map_frame_id_to_sem_sig_3d = {}
+        self.map_frame_id_to_sem_sig[keyframe.id] = getattr(keyframe, "sem_sig", None)
+        self.map_frame_id_to_sem_sig_3d[keyframe.id] = getattr(keyframe, "sem_sig_3d", None)
         if self.loop_detection_imgs is not None:
             self.loop_detection_imgs.reset()
 
@@ -239,6 +245,28 @@ class LoopDetectorVlad(LoopDetectorBase):
                         candidate_idxs.append(other_frame_id)
                         candidate_scores.append(score)
                         self.update_loop_closure_imgs(score=score, other_frame_id=other_frame_id)
+
+            if os.environ.get("KSI_SEM_LOOP") and candidate_idxs:
+                from .loop_detector_base import b2_layout_similarity, b2_sig3d_similarity
+                _b2_mode = os.environ.get("KSI_B2_MODE", "3d").strip().lower()
+                q3 = getattr(keyframe, "sem_sig_3d", None) if _b2_mode != "2d" else None
+                q2 = getattr(keyframe, "sem_sig", None)
+                if q3 is not None:
+                    smap = getattr(self, "map_frame_id_to_sem_sig_3d", {})
+                    sims = {cid: (b2_sig3d_similarity(q3, smap.get(cid)) or 0.0) for cid in candidate_idxs}
+                elif q2 is not None:
+                    smap = getattr(self, "map_frame_id_to_sem_sig", {})
+                    sims = {cid: (b2_layout_similarity(q2, smap.get(cid)) or 0.0) for cid in candidate_idxs}
+                else:
+                    sims = None
+                if sims is not None:
+                    alpha = float(os.environ.get("KSI_SEM_LOOP_ALPHA", "0.5"))
+                    combined = sorted(
+                        [(sc * (1.0 + alpha * sims[cid]), cid, sc) for sc, cid in zip(candidate_scores, candidate_idxs)],
+                        key=lambda x: x[0], reverse=True,
+                    )
+                    candidate_idxs = [c[1] for c in combined]
+                    candidate_scores = [c[0] for c in combined]
 
             self.draw_loop_detection_imgs(keyframe.img, frame_id, detection_output)
 

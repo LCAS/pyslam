@@ -34,7 +34,7 @@ class Parameters:
     # ================================================================
     # C++ core
     # ================================================================
-    USE_CPP_CORE = True  # True: use the C++ core; False: use the Python core
+    USE_CPP_CORE = os.environ.get("PYSLAM_USE_CPP_CORE", "1") != "0"  # True: use the C++ core; False: use the Python core
 
     # ================================================================
     # Logs
@@ -132,6 +132,7 @@ class Parameters:
     )
     kThNewKfRefRatioNonMonocular = 0.25  # For determining if a new KF must be spawned in case the system is not monocular, condition 2b
     kUseFeatureCoverageControlForNewKf = False  # [Experimental] check if all the matched map points in the current frame well cover the image (by using an image grid check)
+    kMinFramesBetweenKeyframesSingleThread = 3  # [KSI-bench] min frames between keyframes in single-thread local mapping (raise to make keyframes sparser / cut loop-closing memory). Applied identically to all methods.
     kUseFovCentersBasedKfGeneration = False  # Use FOV centers based keyframe generation; not considered if KeyFrame.useFovCentersBasedGeneration is set in yaml
     kMaxFovCentersDistanceForKfGeneration = 0.2  # [m] Maximum distance between FOV centers for keyframe generation; not considered if KeyFrame.maxFovCentersDistance is set in yaml
 
@@ -203,6 +204,7 @@ class Parameters:
     # Bundle Adjustment (BA and LBA)
     # ================================================================
     kLocalBAWindowSize = 20  #  [# frames]
+    kUseLocalBA = True  # [KSI-bench] set False for genuine Pure VO (no local BA)
     kUseLargeWindowBA = (
         False  # True: perform BA over a large window; False: do not perform large window BA
     )
@@ -384,6 +386,9 @@ class Parameters:
     )
     kSemanticMappingDebugAndPrintToFile = True
     kUseSemanticsInOptimization = False  # To enable/disable the use of semantics in optimization (disabled by default, it's still very experimental)
+    kUseKsiSemanticProjectionGate = True  # [KSI] enforce semantic class compatibility in ProjectionMatcher
+    kKsiAllowSpFallbackOnUnmasked = True  # [KSI] fallback to raw SP descriptor when semantic MapPoint projects onto unmasked keypoint
+    kKsiSpFallbackDistScale = 0.7  # [KSI] stricter descriptor threshold multiplier for unmasked SP fallback
     kSemanticMappingTimeoutPopKeyframe = 0.5  # [s]
     #
     kSemanticSegmentationEnforceUniqueInstanceIds = (

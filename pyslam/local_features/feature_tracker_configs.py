@@ -229,6 +229,65 @@ class FeatureTrackerConfigs:
         tracker_type=kTrackerType,
     )
 
+    KSI_SG = dict(
+        num_features=kNumFeatures,  # KSI heterogeneous single-pass + class gate + SuperGlue (default)
+        num_levels=1,
+        scale_factor=1.2,
+        detector_type=FeatureDetectorTypes.KSI,
+        descriptor_type=FeatureDescriptorTypes.KSI,
+        sigma_level0=Parameters.kSigmaLevel0,
+        match_ratio_test=1.0,
+        tracker_type=FeatureTrackerTypes.SUPERGLUE,
+        ksi_match_mode="heterogeneous_filtered",
+    )
+
+    KSI_SG_PART = dict(
+        num_features=kNumFeatures,  # KSI 2-pass partitioned (semantic+background) + SuperGlue (ablation)
+        num_levels=1,
+        scale_factor=1.2,
+        detector_type=FeatureDetectorTypes.KSI,
+        descriptor_type=FeatureDescriptorTypes.KSI,
+        sigma_level0=Parameters.kSigmaLevel0,
+        match_ratio_test=1.0,
+        tracker_type=FeatureTrackerTypes.SUPERGLUE,
+        ksi_match_mode="partitioned",
+    )
+
+    KSI_SG_UNI = dict(
+        num_features=kNumFeatures,  # KSI unified single-tensor + SuperGlue (ablation)
+        num_levels=1,
+        scale_factor=1.2,
+        detector_type=FeatureDetectorTypes.KSI,
+        descriptor_type=FeatureDescriptorTypes.KSI,
+        sigma_level0=Parameters.kSigmaLevel0,
+        match_ratio_test=1.0,
+        tracker_type=FeatureTrackerTypes.SUPERGLUE,
+        ksi_match_mode="unified",
+    )
+
+    KSI_SP_SG = dict(
+        num_features=kNumFeatures,  # Matched LCAS/KSI SuperPoint control + SuperGlue
+        num_levels=1,
+        scale_factor=1.2,
+        detector_type=FeatureDetectorTypes.KSI_SP,
+        descriptor_type=FeatureDescriptorTypes.KSI_SP,
+        sigma_level0=Parameters.kSigmaLevel0,
+        match_ratio_test=1.0,
+        tracker_type=FeatureTrackerTypes.SUPERGLUE,
+        ksi_match_mode="unified",
+    )
+
+    KSI = dict(
+        num_features=kNumFeatures,  # N.B.: keypoints are not oriented (keypoint.angle=0)
+        num_levels=1,
+        scale_factor=1.2,
+        detector_type=FeatureDetectorTypes.KSI,
+        descriptor_type=FeatureDescriptorTypes.KSI,
+        sigma_level0=Parameters.kSigmaLevel0,
+        match_ratio_test=0.9,
+        tracker_type=kTrackerType,
+    )
+
     SUPERPOINT = dict(
         num_features=kNumFeatures,  # N.B.: here, keypoints are not oriented! (i.e. keypoint.angle=0 always)
         num_levels=1,
@@ -283,6 +342,19 @@ class FeatureTrackerConfigs:
         sigma_level0=Parameters.kSigmaLevel0,
         match_ratio_test=1.0,
         tracker_type=FeatureTrackerTypes.LIGHTGLUE,
+    )
+
+    # Legacy pySLAM SuperPoint (conf_thresh=0.015, nms=3) + SuperGlue.
+    SUPERPOINT_SG = dict(
+        num_features=kNumFeatures,
+        num_levels=1,
+        scale_factor=1.2,
+        detector_type=FeatureDetectorTypes.SUPERPOINT,
+        descriptor_type=FeatureDescriptorTypes.SUPERPOINT,
+        sigma_level0=Parameters.kSigmaLevel0,
+        match_ratio_test=1.0,
+        tracker_type=FeatureTrackerTypes.SUPERGLUE,
+        ksi_match_mode="unified",
     )
 
     LIGHTGLUE_DISK = dict(

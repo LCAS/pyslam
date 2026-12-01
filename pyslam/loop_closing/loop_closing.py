@@ -192,6 +192,29 @@ class LoopGroupConsistencyChecker:
             return True
 
 
+def _b2_kf_similarity(kf1, kf2):
+    from .loop_detector_base import (
+        compute_b2_sem_sig, b2_layout_similarity,
+        compute_b2_sem_sig_3d, b2_sig3d_similarity,
+    )
+    mode = os.environ.get("KSI_B2_MODE", "3d").strip().lower()
+    if mode != "2d":
+        c1, c2 = getattr(kf1, "camera", None), getattr(kf2, "camera", None)
+        d1, d2 = getattr(kf1, "depths", None), getattr(kf2, "depths", None)
+        if c1 is not None and c2 is not None and d1 is not None and d2 is not None:
+            s1 = compute_b2_sem_sig_3d(kf1.kps, getattr(kf1, "kps_sem_weight", None), d1, c1.fx, c1.fy, c1.cx, c1.cy, kps_sem_idx=getattr(kf1, "kps_sem_idx", None))
+            s2 = compute_b2_sem_sig_3d(kf2.kps, getattr(kf2, "kps_sem_weight", None), d2, c2.fx, c2.fy, c2.cx, c2.cy, kps_sem_idx=getattr(kf2, "kps_sem_idx", None))
+            sim3d = b2_sig3d_similarity(s1, s2)
+            if sim3d is not None:
+                return sim3d
+    c1, c2 = getattr(kf1, "camera", None), getattr(kf2, "camera", None)
+    sh1 = (int(c1.height), int(c1.width)) if c1 is not None else None
+    sh2 = (int(c2.height), int(c2.width)) if c2 is not None else None
+    s1 = compute_b2_sem_sig(getattr(kf1, "kps", None), getattr(kf1, "kps_sem_weight", None), getattr(kf1, "img", None), kps_sem_idx=getattr(kf1, "kps_sem_idx", None), shape=sh1)
+    s2 = compute_b2_sem_sig(getattr(kf2, "kps", None), getattr(kf2, "kps_sem_weight", None), getattr(kf2, "img", None), kps_sem_idx=getattr(kf2, "kps_sem_idx", None), shape=sh2)
+    return b2_layout_similarity(s1, s2)
+
+
 class LoopGeometryChecker:
     def __init__(self, is_monocular=False, map_frame_id_to_img=None):
         self.is_monocular = is_monocular
@@ -309,6 +332,11 @@ class LoopGeometryChecker:
                     LoopClosing.print(
                         f"LoopGeometryChecker: candidate {kf.id} converged, num_inliers: {num_inliers}, error3d: {error3d},\n R12: {R12}, t12: {t12}, scale12: {scale12}"
                     )
+                    if os.environ.get("KSI_SEM_LOOP"):
+                        _layout_sim = _b2_kf_similarity(current_keyframe, kf)
+                        _thr = float(os.environ.get("KSI_SEM_LOOP_VERIFY_THR", "0.2"))
+                        if _layout_sim is not None and _layout_sim < _thr:
+                            continue
 
                     idxs1, idxs2 = mp_match_idxs[(current_keyframe, kf)]
                     idxs1 = idxs1[inlier_flags]

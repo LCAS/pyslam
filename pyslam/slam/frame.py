@@ -385,6 +385,13 @@ class Frame(FrameBase):
         self.kpsu = None  # [u]ndistorted keypoint coordinates                             [Nx2]
         self.kpsn = None  # [n]ormalized keypoint coordinates                              [Nx2] (Kinv * [kp,1])
         self.kps_sem = None  # [sem]antic keypoint information                                [NxD] where D is the semantic information length
+        self.kps_scores = None  # [KSI] detector confidence scores [Nx1 float32]
+        self.kps_sem_idx = None  # [KSI] semantic mask index (-1=bg, >=0=mask) [Nx1 int32]
+        self.kps_sem_class = None  # [KSI] YOLO SemanticBLT class id (-1=bg) [Nx1 int32]
+        self.kps_sem_conf = None  # [KSI] YOLO mask confidence [Nx1 float32]
+        self.kps_on_instance = None  # [KSI] uint8 [N]: 1 if on semantic mask else 0
+        self.kps_sem_weight = None  # [KSI] float32 [N]: BA soft semantic weight
+        self.des_sp = None  # [KSI] raw L2-normalised SuperPoint descriptors [Nx256 float32]
         self.octaves = None  # keypoint octaves                                               [Nx1]
         self.octaves_r = (
             None  # keypoint octaves                                               [Nx1]
@@ -457,6 +464,13 @@ class Frame(FrameBase):
             self.kpsu = frame_data_dict["kpsu"]
             self.kpsn = frame_data_dict["kpsn"]
             self.kps_sem = frame_data_dict["kps_sem"]
+            self.kps_scores = frame_data_dict.get("kps_scores", None)
+            self.kps_sem_idx = frame_data_dict.get("kps_sem_idx", None)
+            self.kps_sem_class = frame_data_dict.get("kps_sem_class", None)
+            self.kps_sem_conf = frame_data_dict.get("kps_sem_conf", None)
+            self.kps_on_instance = frame_data_dict.get("kps_on_instance", None)
+            self.kps_sem_weight = frame_data_dict.get("kps_sem_weight", None)
+            self.des_sp = frame_data_dict.get("des_sp", None)
             self.octaves = frame_data_dict["octaves"]
             self.octaves_r = frame_data_dict["octaves_r"]
             self.sizes = frame_data_dict["sizes"]
@@ -521,6 +535,27 @@ class Frame(FrameBase):
 
             # convert from a list of keypoints to arrays of points, octaves, sizes
             if self.kps is not None and len(self.kps) > 0:
+                self.kps_scores = np.ascontiguousarray([x.response for x in self.kps], dtype=np.float32)
+                _fd = getattr(getattr(FeatureTrackerShared.feature_tracker, "feature_manager", None), "_feature_detector", None)
+                _fd_idx = getattr(_fd, "last_sem_indexes", None)
+                if _fd_idx is not None and len(_fd_idx) == len(self.kps):
+                    self.kps_sem_idx = np.ascontiguousarray(np.asarray(_fd_idx, dtype=np.int32))
+                    self.kps_on_instance = (self.kps_sem_idx >= 0).astype(np.uint8)
+                _fd_cls = getattr(_fd, "last_sem_classes", None)
+                if _fd_cls is not None and len(_fd_cls) == len(self.kps):
+                    self.kps_sem_class = np.ascontiguousarray(np.asarray(_fd_cls, dtype=np.int32))
+                _fd_conf = getattr(_fd, "last_sem_confs", None)
+                if _fd_conf is not None and len(_fd_conf) == len(self.kps):
+                    self.kps_sem_conf = np.ascontiguousarray(np.asarray(_fd_conf, dtype=np.float32))
+                _fd_des_sp = getattr(_fd, "last_des_sp", None)
+                if _fd_des_sp is not None and len(_fd_des_sp) == len(self.kps):
+                    self.des_sp = np.ascontiguousarray(np.asarray(_fd_des_sp, dtype=np.float32))
+                _fd_kps_sem = getattr(_fd, "last_kps_sem", None)
+                if _fd_kps_sem is not None and len(_fd_kps_sem) == len(self.kps):
+                    self.kps_sem = np.ascontiguousarray(np.asarray(_fd_kps_sem, dtype=np.float32).copy())
+                _fd_w = getattr(_fd, "last_sem_weight", None)
+                if _fd_w is not None and len(_fd_w) == len(self.kps):
+                    self.kps_sem_weight = np.ascontiguousarray(np.asarray(_fd_w, dtype=np.float32))
                 kps_data = np.ascontiguousarray(
                     [[x.pt[0], x.pt[1], x.octave, x.size, x.angle] for x in self.kps],
                     dtype=np.float32,
@@ -591,6 +626,19 @@ class Frame(FrameBase):
 
     def set_img_right(self, img_right):
         self.img_right = np.ascontiguousarray(img_right.copy())
+
+    def update_match_confs(self, idxs, match_confs):
+        """Write per-match SuperGlue Sinkhorn confidences into kps_sem[:, 2]."""
+        if self.kps_sem is None or match_confs is None or idxs is None:
+            return
+        idxs_arr = np.asarray(idxs, dtype=np.int64).reshape(-1)
+        confs_arr = np.asarray(match_confs, dtype=np.float32).reshape(-1)
+        if len(idxs_arr) == 0 or len(idxs_arr) != len(confs_arr):
+            return
+        if self.kps_sem.ndim == 2 and self.kps_sem.shape[1] >= 3:
+            valid = (idxs_arr >= 0) & (idxs_arr < len(self.kps_sem))
+            if np.any(valid):
+                self.kps_sem[idxs_arr[valid], 2] = np.clip(confs_arr[valid], 0.05, 1.0)
 
     def set_depth_img(self, depth_img):
         if self.camera is not None:  # and self.camera.depth_factor != 1.0:
@@ -1136,6 +1184,11 @@ class Frame(FrameBase):
             ratio_test=ratio_test,
             row_matching=row_matching,
             max_disparity=max_disparity,
+            scores1=getattr(self, "kps_scores", None),
+            sem_idx1=getattr(self, "kps_sem_idx", None),
+            sem_cls1=getattr(self, "kps_sem_class", None),
+            shape1=(self.camera.height, self.camera.width) if self.camera is not None else None,
+            shape2=(self.camera.height, self.camera.width) if self.camera is not None else None,
         )
         if len(stereo_matching_result.idxs1) == 0 or len(stereo_matching_result.idxs2) == 0:
             Printer.yellow(f"[compute_stereo_matches] no stereo matches found")
@@ -1649,8 +1702,27 @@ def are_map_points_visible(
 # out: a vector of match index pairs [idx1[i],idx2[i]] such that the keypoint f1.kps[idx1[i]] is matched with f2.kps[idx2[i]]
 def match_frames(f1: Frame, f2: Frame, ratio_test=None):
     matching_result = FeatureTrackerShared.feature_matcher.match(
-        f1.img, f2.img, f1.des, f2.des, kps1=f1.kps, kps2=f2.kps, ratio_test=ratio_test
+        f1.img,
+        f2.img,
+        f1.des,
+        f2.des,
+        kps1=f1.kps,
+        kps2=f2.kps,
+        ratio_test=ratio_test,
+        scores1=getattr(f1, "kps_scores", None),
+        scores2=getattr(f2, "kps_scores", None),
+        sem_idx1=getattr(f1, "kps_sem_idx", None),
+        sem_idx2=getattr(f2, "kps_sem_idx", None),
+        sem_cls1=getattr(f1, "kps_sem_class", None),
+        sem_cls2=getattr(f2, "kps_sem_class", None),
+        shape1=(f1.camera.height, f1.camera.width) if f1.camera is not None else None,
+        shape2=(f2.camera.height, f2.camera.width) if f2.camera is not None else None,
     )
+    if getattr(matching_result, "match_confs", None) is not None:
+        if hasattr(f1, "update_match_confs"):
+            f1.update_match_confs(matching_result.idxs1, matching_result.match_confs)
+        if hasattr(f2, "update_match_confs"):
+            f2.update_match_confs(matching_result.idxs2, matching_result.match_confs)
     return matching_result
 
 
@@ -1718,8 +1790,18 @@ def compute_frame_matches_threading(
                 kps1=kf1.kps,
                 kps2=kf2.kps,
                 ratio_test=ratio_test,
+                scores1=getattr(kf1, "kps_scores", None),
+                scores2=getattr(kf2, "kps_scores", None),
+                sem_idx1=getattr(kf1, "kps_sem_idx", None),
+                sem_idx2=getattr(kf2, "kps_sem_idx", None),
+                sem_cls1=getattr(kf1, "kps_sem_class", None),
+                sem_cls2=getattr(kf2, "kps_sem_class", None),
+                shape1=(kf1.camera.height, kf1.camera.width) if kf1.camera is not None else None,
+                shape2=(kf2.camera.height, kf2.camera.width) if kf2.camera is not None else None,
             )
             idxs1, idxs2 = matching_result.idxs1, matching_result.idxs2
+            if getattr(matching_result, "match_confs", None) is not None and hasattr(kf1, "update_match_confs"):
+                kf1.update_match_confs(idxs1, matching_result.match_confs)
             # Convert to numpy arrays only once, avoid unnecessary copies
             if idxs1 is not None and len(idxs1) > 0:
                 idxs1 = np.asarray(idxs1, dtype=np.int32)
@@ -1828,8 +1910,18 @@ def compute_frame_matches(
                     kps1=target_frame.kps,
                     kps2=kf.kps,
                     ratio_test=ratio_test,
+                    scores1=getattr(target_frame, "kps_scores", None),
+                    scores2=getattr(kf, "kps_scores", None),
+                    sem_idx1=getattr(target_frame, "kps_sem_idx", None),
+                    sem_idx2=getattr(kf, "kps_sem_idx", None),
+                    sem_cls1=getattr(target_frame, "kps_sem_class", None),
+                    sem_cls2=getattr(kf, "kps_sem_class", None),
+                    shape1=(target_frame.camera.height, target_frame.camera.width) if target_frame.camera is not None else None,
+                    shape2=(kf.camera.height, kf.camera.width) if kf.camera is not None else None,
                 )
                 idxs1, idxs2 = matching_result.idxs1, matching_result.idxs2
+                if getattr(matching_result, "match_confs", None) is not None and hasattr(target_frame, "update_match_confs"):
+                    target_frame.update_match_confs(idxs1, matching_result.match_confs)
                 # Convert to numpy arrays efficiently
                 if idxs1 is not None and len(idxs1) > 0:
                     idxs1 = np.asarray(idxs1, dtype=np.int32)

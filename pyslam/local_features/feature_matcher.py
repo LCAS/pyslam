@@ -70,6 +70,7 @@ class FeatureMatcherTypes(SerializableEnum):
     LIGHTGLUE = 5  # "LightGlue: Local Feature Matching at Light Speed"
     LOFTR = 6  # "LoFTR: Efficient Local Feature Matching with Transformers" (based on kornia)
     MAST3R = 7  # "Grounding Image Matching in 3D with MASt3R"
+    SUPERGLUE = 8  # "SuperGlue: Learning Feature Matching with GNNs" (KSI front-end)
 
 
 def feature_matcher_factory(
@@ -119,6 +120,16 @@ def feature_matcher_factory(
             matcher_type=matcher_type,
             detector_type=detector_type,
             descriptor_type=descriptor_type,
+        )
+    elif matcher_type == FeatureMatcherTypes.SUPERGLUE:
+        return SuperGlueMatcher(
+            norm_type=norm_type,
+            cross_check=cross_check,
+            ratio_test=ratio_test,
+            matcher_type=matcher_type,
+            detector_type=detector_type,
+            descriptor_type=descriptor_type,
+            **kwargs,
         )
     elif matcher_type == FeatureMatcherTypes.LOFTR:
         return LoFTRMatcher(
@@ -441,6 +452,7 @@ class FeatureMatchingResult:
         self.des2 = None  # all current descriptors (numpy array NxD)
         self.idxs1 = None  # indices of matches in kps_ref so that kps_ref_matched = kps_ref[idxs_ref]  (numpy array of indexes)
         self.idxs2 = None  # indices of matches in kps_cur so that kps_cur_matched = kps_cur[idxs_cur]  (numpy array of indexes)
+        self.match_confs = None  # per-match confidence scores (e.g., SuperGlue matching_scores0)
 
 
 # base class
@@ -478,6 +490,14 @@ class FeatureMatcher:
         row_matching=False,
         max_disparity=None,
         data=None,
+        scores1=None,
+        scores2=None,
+        sem_idx1=None,
+        sem_idx2=None,
+        sem_cls1=None,
+        sem_cls2=None,
+        shape1=None,
+        shape2=None,
     ):
         result = FeatureMatchingResult()
 
@@ -596,8 +616,8 @@ class FeatureMatcher:
             # print(matches01['matches'])
             idxs0 = matches01["matches"][0][:, 0].cpu().tolist()
             idxs1 = matches01["matches"][0][:, 1].cpu().tolist()
-            result.idxs1 = np.array(idxs0)
-            result.idxs2 = np.array(idxs1)
+            result.idxs1 = np.array(idxs0, dtype=np.int64)
+            result.idxs2 = np.array(idxs1, dtype=np.int64)
             if row_matching:
                 result.idxs1, result.idxs2 = MatcherUtils.filterNonRowMatches(
                     kps1, result.idxs1, kps2, result.idxs2, max_disparity=max_disparity
@@ -606,6 +626,93 @@ class FeatureMatcher:
                 print(f"#result.idxs1: {result.idxs1.shape}, #result.idxs2: {result.idxs2.shape}")
             return result
         # ===========================================================
+        # --- SUPERGLUE (KSI) ---
+        elif self.matcher_type == FeatureMatcherTypes.SUPERGLUE:
+            if kps1 is None or kps2 is None:
+                Printer.red("ERROR: FeatureMatcher.match: SUPERGLUE needs kps1 and kps2")
+                return result
+            if not isinstance(kps1, np.ndarray) or kps1.dtype != np.float32:
+                inferred_s1 = np.array([k.response for k in kps1], dtype=np.float32)
+                pts1 = np.array([k.pt for k in kps1], dtype=np.float32)
+            else:
+                pts1 = kps1.astype(np.float32)
+                inferred_s1 = np.ones(len(pts1), dtype=np.float32)
+            if not isinstance(kps2, np.ndarray) or kps2.dtype != np.float32:
+                inferred_s2 = np.array([k.response for k in kps2], dtype=np.float32)
+                pts2 = np.array([k.pt for k in kps2], dtype=np.float32)
+            else:
+                pts2 = kps2.astype(np.float32)
+                inferred_s2 = np.ones(len(pts2), dtype=np.float32)
+            sc1 = np.asarray(scores1, dtype=np.float32).reshape(-1) if scores1 is not None else inferred_s1
+            sc2 = np.asarray(scores2, dtype=np.float32).reshape(-1) if scores2 is not None else inferred_s2
+            s1 = shape1 if shape1 is not None else (img1.shape[0:2] if img1 is not None else getattr(self, 'default_shape', (540, 960)))
+            s2 = shape2 if shape2 is not None else (img2.shape[0:2] if img2 is not None else s1)
+            self.default_shape = s1
+            mode = os.environ.get("KSI_MATCH_MODE", getattr(self, "ksi_match_mode", "unified")).strip().lower()
+            if os.environ.get("KSI_LEGACY_FAULTY", "0") == "1":
+                sc1 = np.ones(len(pts1), dtype=np.float32)
+                sc2 = np.ones(len(pts2), dtype=np.float32)
+                mode = "unified"
+            if mode == "partitioned" and sem_idx1 is not None and sem_idx2 is not None:
+                si1 = np.asarray(sem_idx1, dtype=np.int64).reshape(-1)
+                si2 = np.asarray(sem_idx2, dtype=np.int64).reshape(-1)
+                if len(si1) != len(pts1) or len(si2) != len(pts2):
+                    raise ValueError(f"sem_idx length mismatch: ({len(si1)}, {len(pts1)}) vs ({len(si2)}, {len(pts2)})")
+                bg0 = np.flatnonzero(si1 < 0)
+                sem0 = np.flatnonzero(si1 >= 0)
+                bg1 = np.flatnonzero(si2 < 0)
+                sem1 = np.flatnonzero(si2 >= 0)
+                matches0 = np.full(len(pts1), -1, dtype=np.int64)
+                mscores0 = np.zeros(len(pts1), dtype=np.float32)
+                if len(bg0) > 0 and len(bg1) > 0:
+                    m_bg, ms_bg = self._run_sg_pair(pts1[bg0], sc1[bg0], des1[bg0], s1, pts2[bg1], sc2[bg1], des2[bg1], s2)
+                    valid_bg = m_bg > -1
+                    matches0[bg0[valid_bg]] = bg1[m_bg[valid_bg]]
+                    mscores0[bg0[valid_bg]] = ms_bg[valid_bg]
+                if len(sem0) > 0 and len(sem1) > 0:
+                    m_sem, ms_sem = self._run_sg_pair(pts1[sem0], sc1[sem0], des1[sem0], s1, pts2[sem1], sc2[sem1], des2[sem1], s2)
+                    valid_sem = m_sem > -1
+                    matches0[sem0[valid_sem]] = sem1[m_sem[valid_sem]]
+                    mscores0[sem0[valid_sem]] = ms_sem[valid_sem]
+            elif mode == "heterogeneous_filtered":
+                matches0, mscores0 = self._run_sg_pair(pts1, sc1, des1, s1, pts2, sc2, des2, s2)
+                valid0 = np.nonzero(matches0 > -1)[0]
+                if len(valid0) > 0:
+                    if sem_cls1 is not None and sem_cls2 is not None:
+                        c1 = np.asarray(sem_cls1, dtype=np.int64).reshape(-1)
+                        c2 = np.asarray(sem_cls2, dtype=np.int64).reshape(-1)
+                        if len(c1) == len(pts1) and len(c2) == len(pts2):
+                            bad = c1[valid0] != c2[matches0[valid0]]
+                            if np.any(bad):
+                                bad_idx = valid0[bad]
+                                matches0[bad_idx] = -1
+                                mscores0[bad_idx] = 0.0
+                    elif sem_idx1 is not None and sem_idx2 is not None:
+                        si1 = np.asarray(sem_idx1, dtype=np.int64).reshape(-1)
+                        si2 = np.asarray(sem_idx2, dtype=np.int64).reshape(-1)
+                        if len(si1) == len(pts1) and len(si2) == len(pts2):
+                            bad = (si1[valid0] >= 0) != (si2[matches0[valid0]] >= 0)
+                            if np.any(bad):
+                                bad_idx = valid0[bad]
+                                matches0[bad_idx] = -1
+                                mscores0[bad_idx] = 0.0
+            else:
+                matches0, mscores0 = self._run_sg_pair(pts1, sc1, des1, s1, pts2, sc2, des2, s2)
+            valid = matches0 > -1
+            result.idxs1 = np.nonzero(valid)[0].astype(np.int64)
+            result.idxs2 = matches0[valid].astype(np.int64)
+            result.resps1 = sc1
+            result.resps2 = sc2
+            if row_matching:
+                result.idxs1, result.idxs2 = MatcherUtils.filterNonRowMatches(
+                    pts1, result.idxs1, pts2, result.idxs2, max_disparity=max_disparity
+                )
+            result.match_confs = (
+                mscores0[np.asarray(result.idxs1, dtype=np.int64)].astype(np.float32)
+                if len(result.idxs1) > 0
+                else np.zeros((0,), dtype=np.float32)
+            )
+            return result
         elif self.matcher_type == FeatureMatcherTypes.XFEAT:
             d1_tensor = torch.tensor(
                 des1, dtype=torch.float32, device=self.torch_device
@@ -948,6 +1055,89 @@ class LightGlueMatcher(FeatureMatcher):
         self.matcher_name = "LightGlueFeatureMatcher"
         print("device: ", self.torch_device)
         Printer.green(f"matcher: {self.matcher_name}")
+
+
+# ==============================================================================
+class SuperGlueMatcher(FeatureMatcher):
+    def __init__(
+        self,
+        norm_type=cv2.NORM_L2,
+        cross_check=False,
+        ratio_test=kDefaultRatioTest,
+        matcher_type=FeatureMatcherTypes.SUPERGLUE,
+        detector_type=FeatureDetectorTypes.KSI,
+        descriptor_type=FeatureDescriptorTypes.NONE,
+        **kwargs,
+    ):
+        super().__init__(
+            norm_type=norm_type,
+            cross_check=cross_check,
+            ratio_test=ratio_test,
+            matcher_type=matcher_type,
+            detector_type=detector_type,
+            descriptor_type=descriptor_type,
+        )
+        self.ksi_match_mode = str(kwargs.get("ksi_match_mode", "unified")).lower()
+        self.default_shape = (540, 960)
+        import sys
+        from pathlib import Path
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.torch_device = device
+        ksi_root = os.environ.get("KSI_ROOT", "").strip()
+        if not ksi_root:
+            for p in [
+                Path(__file__).resolve().parents[2] / "third_party" / "KSI",
+                Path(__file__).resolve().parents[3] / "KSI",
+                Path.home() / "research" / "KSI",
+            ]:
+                if p.is_dir():
+                    ksi_root = str(p)
+                    break
+        if not ksi_root:
+            ksi_root = os.path.expanduser("~/research/KSI")
+        if ksi_root not in sys.path:
+            sys.path.insert(0, ksi_root)
+        orig_load = torch.load
+        def _mapped_load(*a, **k):
+            k.setdefault("map_location", device)
+            return orig_load(*a, **k)
+        prev_cwd = os.getcwd()
+        try:
+            torch.load = _mapped_load
+            os.chdir(ksi_root)
+            from models.superglue import SuperGlue
+            self.matcher = SuperGlue({
+                "weights": "outdoor",
+                "sinkhorn_iterations": 20,
+                "match_threshold": 0.2,
+            }).eval().to(device)
+        finally:
+            os.chdir(prev_cwd)
+            torch.load = orig_load
+        self.matcher_name = f"SuperGlueMatcher ({self.ksi_match_mode})"
+        Printer.green(f"matcher: {self.matcher_name}, device: {device}")
+
+    def _run_sg_pair(self, pts0, scores0, des0, shape0, pts1, scores1, des1, shape1):
+        if len(pts0) == 0 or len(pts1) == 0:
+            return np.full(len(pts0), -1, dtype=np.int64), np.zeros(len(pts0), dtype=np.float32)
+        dev = self.torch_device
+        H1, W1 = int(shape0[0]), int(shape0[1])
+        H2, W2 = int(shape1[0]), int(shape1[1])
+        sg_data = {
+            "keypoints0": torch.from_numpy(np.ascontiguousarray(pts0, dtype=np.float32)).to(dev).unsqueeze(0),
+            "keypoints1": torch.from_numpy(np.ascontiguousarray(pts1, dtype=np.float32)).to(dev).unsqueeze(0),
+            "scores0": torch.from_numpy(np.ascontiguousarray(scores0, dtype=np.float32)).to(dev).unsqueeze(0),
+            "scores1": torch.from_numpy(np.ascontiguousarray(scores1, dtype=np.float32)).to(dev).unsqueeze(0),
+            "descriptors0": torch.from_numpy(np.ascontiguousarray(des0, dtype=np.float32)).to(dev).t().contiguous().unsqueeze(0),
+            "descriptors1": torch.from_numpy(np.ascontiguousarray(des1, dtype=np.float32)).to(dev).t().contiguous().unsqueeze(0),
+            "image0": torch.empty(1, 1, H1, W1, device=dev),
+            "image1": torch.empty(1, 1, H2, W2, device=dev),
+        }
+        with torch.no_grad():
+            pred = self.matcher(sg_data)
+        matches0 = pred["matches0"][0].detach().cpu().numpy().astype(np.int64)
+        mscores0 = pred["matching_scores0"][0].detach().cpu().numpy().astype(np.float32)
+        return matches0, mscores0
 
 
 # ==============================================================================

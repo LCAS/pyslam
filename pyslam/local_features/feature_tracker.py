@@ -51,6 +51,7 @@ class FeatureTrackerTypes(SerializableEnum):
     LIGHTGLUE = 4  # LightGlue, "LightGlue: Local Feature Matching at Light Speed"
     LOFTR = 5  # "LoFTR: Efficient Local Feature Matching with Transformers" (Detector-Free)
     MAST3R = 6  # "Grounding Image Matching in 3D with MASt3R" (Detector-Free)
+    SUPERGLUE = 7  # "SuperGlue: Learning Feature Matching with GNNs" (KSI front-end)
 
 
 def feature_tracker_factory(
@@ -309,6 +310,8 @@ class DescriptorFeatureTracker(FeatureTracker):
             self.matcher_type = FeatureMatcherTypes.XFEAT
         elif tracker_type == FeatureTrackerTypes.LIGHTGLUE:
             self.matcher_type = FeatureMatcherTypes.LIGHTGLUE
+        elif tracker_type == FeatureTrackerTypes.SUPERGLUE:
+            self.matcher_type = FeatureMatcherTypes.SUPERGLUE
         elif tracker_type == FeatureTrackerTypes.DES_FLANN:
             self.matcher_type = FeatureMatcherTypes.FLANN
         elif tracker_type == FeatureTrackerTypes.DES_BF:
@@ -331,13 +334,52 @@ class DescriptorFeatureTracker(FeatureTracker):
         return self.feature_manager.detectAndCompute(frame, mask)
 
     # out: FeatureTrackingResult()
-    def track(self, image_ref, image_cur, kps_ref, des_ref, mask_ref=None, mask_cur=None):
-        kps_cur, des_cur = self.detectAndCompute(image_cur, mask=mask_cur)
+    def track(
+        self,
+        image_ref,
+        image_cur,
+        kps_ref,
+        des_ref,
+        mask_ref=None,
+        mask_cur=None,
+        scores_ref=None,
+        sem_idx_ref=None,
+        sem_cls_ref=None,
+    ):
+        kps_cur_raw, des_cur = self.detectAndCompute(image_cur, mask=mask_cur)
+        scores_cur = np.array([x.response for x in kps_cur_raw], dtype=np.float32) if kps_cur_raw is not None else None
+        _fd = getattr(self.feature_manager, "_feature_detector", None)
+        _fd_sem = getattr(_fd, "last_sem_indexes", None)
+        sem_idx_cur = (
+            np.asarray(_fd_sem, dtype=np.int32)
+            if _fd_sem is not None and kps_cur_raw is not None and len(_fd_sem) == len(kps_cur_raw)
+            else None
+        )
+        _fd_cls = getattr(_fd, "last_sem_classes", None)
+        sem_cls_cur = (
+            np.asarray(_fd_cls, dtype=np.int32)
+            if _fd_cls is not None and kps_cur_raw is not None and len(_fd_cls) == len(kps_cur_raw)
+            else None
+        )
         # convert from list of keypoints to an array of points
-        kps_cur = np.array([x.pt for x in kps_cur], dtype=np.float32)
-        # Printer.orange(des_ref.shape)
+        kps_cur = np.array([x.pt for x in kps_cur_raw], dtype=np.float32)
+        shape1 = image_ref.shape[:2] if image_ref is not None else None
+        shape2 = image_cur.shape[:2] if image_cur is not None else None
         matching_result = self.matcher.match(
-            image_ref, image_cur, des1=des_ref, des2=des_cur, kps1=kps_ref, kps2=kps_cur
+            image_ref,
+            image_cur,
+            des1=des_ref,
+            des2=des_cur,
+            kps1=kps_ref,
+            kps2=kps_cur,
+            scores1=scores_ref,
+            scores2=scores_cur,
+            sem_idx1=sem_idx_ref,
+            sem_idx2=sem_idx_cur,
+            sem_cls1=sem_cls_ref,
+            sem_cls2=sem_cls_cur,
+            shape1=shape1,
+            shape2=shape2,
         )  # knnMatch(queryDescriptors,trainDescriptors)
         idxs_ref, idxs_cur = matching_result.idxs1, matching_result.idxs2
         # print('num matches: ', len(matches))

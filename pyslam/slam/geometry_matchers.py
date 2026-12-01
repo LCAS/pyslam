@@ -174,6 +174,9 @@ def _search_frame_by_projection(
     scale_factors = FeatureTrackerShared.feature_manager.scale_factors
 
     cur_des = f_cur.des
+    cur_des_sp = getattr(f_cur, "des_sp", None)
+    cur_sem_class = getattr(f_cur, "kps_sem_class", None)
+    use_sem_gate = Parameters.kUseKsiSemanticProjectionGate and cur_sem_class is not None
     cur_angles = f_cur.angles
     cur_points = f_cur.points
     cur_octaves = f_cur.octaves
@@ -192,13 +195,13 @@ def _search_frame_by_projection(
             continue
 
         kp_ref_octave = ref_octaves[ref_idx]
+        mp_sem_cls = int(getattr(p_ref, "sem_class", -1))
 
         best_dist = np.inf  # math.inf
-        # best_dist2 = math.inf
-        # best_level = -1
-        # best_level2 = -1
         best_k_idx = -1
         best_ref_idx = -1
+        fb_dist = np.inf
+        fb_k_idx = -1
 
         kd_cur_idxs_j = kd_cur_idxs[j]
         if do_check_stereo_reproj_err:
@@ -234,26 +237,35 @@ def _search_frame_by_projection(
             if do_check_stereo_reproj_err and not ok_errs_ur[h]:
                 continue
 
+            if use_sem_gate:
+                cur_cls = int(cur_sem_class[kd_idx])
+                if cur_cls != mp_sem_cls:
+                    if (
+                        mp_sem_cls >= 0
+                        and cur_cls == -1
+                        and Parameters.kKsiAllowSpFallbackOnUnmasked
+                        and cur_des_sp is not None
+                        and getattr(p_ref, "des_sp", None) is not None
+                    ):
+                        d_sp = p_ref.min_des_sp_distance(cur_des_sp[kd_idx])
+                        if d_sp < fb_dist:
+                            fb_dist = d_sp
+                            fb_k_idx = kd_idx
+                    continue
+
             descriptor_dist = p_ref.min_des_distance(cur_des[kd_idx])
             if descriptor_dist < best_dist:
                 best_dist = descriptor_dist
                 best_k_idx = kd_idx
                 best_ref_idx = ref_idx
 
-            # if descriptor_dist < best_dist:
-            #     best_dist2 = best_dist
-            #     best_level2 = best_level
-            #     best_dist = descriptor_dist
-            #     best_level = f_cur.octaves[kd_idx]
-            #     best_k_idx = kd_idx
-            #     best_ref_idx = i
-            # else:
-            #     if descriptor_dist < best_dist2:
-            #         best_dist2 = descriptor_dist
-            #         best_level2 = f_cur.octaves[kd_idx]
+        if best_k_idx == -1 and fb_k_idx != -1 and fb_dist < Parameters.kKsiSpFallbackDistScale * max_descriptor_distance:
+            best_k_idx = fb_k_idx
+            best_ref_idx = ref_idx
+            best_dist = fb_dist
 
         # if best_k_idx > -1 and best_dist < max_descriptor_distance:
-        if best_dist < max_descriptor_distance:
+        if best_k_idx != -1 and best_dist < max_descriptor_distance:
             # apply match distance ratio test only if the best and second are in the same scale level
             # if (best_level2 == best_level) and (best_dist > best_dist2 * ratio_test):
             #    continue
@@ -348,18 +360,25 @@ def _search_keyframe_by_projection(
     radiuses = max_reproj_distance * kp_scale_factors
     kd_cur_idxs = f_cur.kd.query_ball_point(projs[:, :2], radiuses)
 
+    cur_sem_class = getattr(f_cur, "kps_sem_class", None)
+    cur_des_sp = getattr(f_cur, "des_sp", None)
+    use_sem_gate = Parameters.kUseKsiSemanticProjectionGate and cur_sem_class is not None
+
     for j, (ref_idx, mp) in enumerate(zip(matched_ref_idxs, matched_ref_points)):
         if not is_visible[j]:
             continue
 
         predicted_level = predicted_levels[j]
         kd_indices = kd_cur_idxs[j]
+        mp_sem_cls = int(getattr(mp, "sem_class", -1))
 
         best_dist = np.inf  # math.inf
         best_dist2 = np.inf  # math.inf
         best_level = -1
         best_level2 = -1
         best_k_idx = -1
+        fb_dist = np.inf
+        fb_k_idx = -1
 
         for idx2 in kd_indices:
             if f_cur.points[idx2] is not None:
@@ -368,6 +387,22 @@ def _search_keyframe_by_projection(
             kp_level = f_cur.octaves[idx2]
             if (kp_level < predicted_level - 1) or (kp_level > predicted_level + 1):
                 continue
+
+            if use_sem_gate:
+                cur_cls = int(cur_sem_class[idx2])
+                if cur_cls != mp_sem_cls:
+                    if (
+                        mp_sem_cls >= 0
+                        and cur_cls == -1
+                        and Parameters.kKsiAllowSpFallbackOnUnmasked
+                        and cur_des_sp is not None
+                        and getattr(mp, "des_sp", None) is not None
+                    ):
+                        d_sp = mp.min_des_sp_distance(cur_des_sp[idx2])
+                        if d_sp < fb_dist:
+                            fb_dist = d_sp
+                            fb_k_idx = idx2
+                    continue
 
             descriptor_dist = mp.min_des_distance(f_cur.des[idx2])
 
@@ -381,7 +416,13 @@ def _search_keyframe_by_projection(
                 best_dist2 = descriptor_dist
                 best_level2 = kp_level
 
-        if best_dist < max_descriptor_distance:
+        if best_k_idx == -1 and fb_k_idx != -1 and fb_dist < Parameters.kKsiSpFallbackDistScale * max_descriptor_distance:
+            best_k_idx = fb_k_idx
+            best_dist = fb_dist
+            best_level = f_cur.octaves[fb_k_idx]
+            best_level2 = -1
+
+        if best_k_idx != -1 and best_dist < max_descriptor_distance:
             if (best_level == best_level2) and (best_dist > best_dist2 * ratio_test):
                 continue
 
@@ -448,6 +489,9 @@ def _search_map_by_projection(
     found_pts_fidxs = []  # idx of matched points in current frame
 
     cur_des = f_cur.des
+    cur_des_sp = getattr(f_cur, "des_sp", None)
+    cur_sem_class = getattr(f_cur, "kps_sem_class", None)
+    use_sem_gate = Parameters.kUseKsiSemanticProjectionGate and cur_sem_class is not None
     cur_octaves = f_cur.octaves
     cur_points = f_cur.points
 
@@ -455,12 +499,15 @@ def _search_map_by_projection(
         p.increase_visible()
 
         predicted_level = predicted_levels[i]
+        mp_sem_cls = int(getattr(p, "sem_class", -1))
 
         best_dist = np.inf  # math.inf
         best_dist2 = np.inf  # math.inf
         best_level = -1
         best_level2 = -1
         best_k_idx = -1
+        fb_dist = np.inf
+        fb_k_idx = -1
 
         # find closest keypoints of f_cur
         for kd_idx in kd_cur_idxs[i]:
@@ -475,6 +522,22 @@ def _search_map_by_projection(
             if (kp_level < predicted_level - 1) or (kp_level > predicted_level):
                 continue
 
+            if use_sem_gate:
+                cur_cls = int(cur_sem_class[kd_idx])
+                if cur_cls != mp_sem_cls:
+                    if (
+                        mp_sem_cls >= 0
+                        and cur_cls == -1
+                        and Parameters.kKsiAllowSpFallbackOnUnmasked
+                        and cur_des_sp is not None
+                        and getattr(p, "des_sp", None) is not None
+                    ):
+                        d_sp = p.min_des_sp_distance(cur_des_sp[kd_idx])
+                        if d_sp < fb_dist:
+                            fb_dist = d_sp
+                            fb_k_idx = kd_idx
+                    continue
+
             descriptor_dist = p.min_des_distance(cur_des[kd_idx])
 
             if descriptor_dist < best_dist:
@@ -487,8 +550,14 @@ def _search_map_by_projection(
                 best_dist2 = descriptor_dist
                 best_level2 = kp_level
 
+        if best_k_idx == -1 and fb_k_idx != -1 and fb_dist < Parameters.kKsiSpFallbackDistScale * max_descriptor_distance:
+            best_k_idx = fb_k_idx
+            best_dist = fb_dist
+            best_level = cur_octaves[fb_k_idx]
+            best_level2 = -1
+
         # if best_k_idx > -1 and best_dist < max_descriptor_distance:
-        if best_dist < max_descriptor_distance:
+        if best_k_idx != -1 and best_dist < max_descriptor_distance:
             # apply match distance ratio test only if the best and second are in the same scale level
             if (best_level2 == best_level) and (best_dist > best_dist2 * ratio_test):
                 continue
@@ -608,12 +677,16 @@ def _search_more_map_points_by_projection(
     # num_failures_kp_level = 0
     # num_failures_max_des_distance = 0
 
+    cur_sem_class = getattr(f_cur, "kps_sem_class", None)
+    use_sem_gate = Parameters.kUseKsiSemanticProjectionGate and cur_sem_class is not None
+
     for i, p in enumerate(target_points):
         if not visibility_flags[i]:  # or p.is_bad():     # point not visible in frame or is bad
             # num_failures_vis_or_bad +=1
             continue
 
         predicted_level = predicted_levels[i]
+        mp_sem_cls = int(getattr(p, "sem_class", -1))
 
         best_dist = np.inf  # math.inf
         best_k_idx = -1
@@ -635,13 +708,16 @@ def _search_more_map_points_by_projection(
                 # num_failures_kp_level += 1
                 continue
 
+            if use_sem_gate and int(cur_sem_class[kd_idx]) != mp_sem_cls:
+                continue
+
             descriptor_dist = p.min_des_distance(f_cur.des[kd_idx])
 
             if descriptor_dist < best_dist:
                 best_dist = descriptor_dist
                 best_k_idx = kd_idx
 
-        if best_dist < max_descriptor_distance:
+        if best_k_idx != -1 and best_dist < max_descriptor_distance:
             f_cur_matched_points[best_k_idx] = p
             found_pts_count += 1
         # else:
@@ -715,6 +791,8 @@ def _search_and_fuse(
     kpsu = keyframe.kpsu
     kps_ur = keyframe.kps_ur if do_stereo_check else None
     des = keyframe.des
+    kf_sem_class = getattr(keyframe, "kps_sem_class", None)
+    use_sem_gate = Parameters.kUseKsiSemanticProjectionGate and kf_sem_class is not None
 
     # for j, (i, p) in enumerate(zip(good_pts_idxs, good_pts)):
     for j, p in enumerate(good_pts):
@@ -724,11 +802,8 @@ def _search_and_fuse(
             # print('p[%d] visible: %d, bad: %d' % (i, int(good_pts_visible[j]), int(p.is_bad())))
             continue
 
-        # if p.is_in_keyframe(keyframe):    # we already matched this map point to this keyframe
-        #     #print('p[%d] already in keyframe' % (i))
-        #     continue
-
         predicted_level = predicted_levels[j]
+        mp_sem_cls = int(getattr(p, "sem_class", -1))
 
         best_dist = np.inf  # math.inf
         # best_dist2 = np.inf #math.inf
@@ -778,6 +853,9 @@ def _search_and_fuse(
                 if chi2 > Parameters.kChi2Mono:  # chi-square 2 DOFs  (Hartley Zisserman pg 119)
                     # print('p[%d] big reproj err %f **********************************' % (i,chi2))
                     continue
+
+            if use_sem_gate and int(kf_sem_class[kd_idx]) != mp_sem_cls:
+                continue
 
             descriptor_dist = p.min_des_distance(des[kd_idx])
             # print('p[%d] descriptor_dist %f **********************************' % (i,descriptor_dist))
@@ -1153,7 +1231,20 @@ def _search_frame_for_triangulation(
         timerMatch = Timer()
         timerMatch.start()
         matching_result = FeatureTrackerShared.feature_matcher.match(
-            kf1.img, kf2.img, kf1.des, kf2.des
+            kf1.img,
+            kf2.img,
+            kf1.des,
+            kf2.des,
+            kps1=kf1.kps,
+            kps2=kf2.kps,
+            scores1=getattr(kf1, "kps_scores", None),
+            scores2=getattr(kf2, "kps_scores", None),
+            sem_idx1=getattr(kf1, "kps_sem_idx", None),
+            sem_idx2=getattr(kf2, "kps_sem_idx", None),
+            sem_cls1=getattr(kf1, "kps_sem_class", None),
+            sem_cls2=getattr(kf2, "kps_sem_class", None),
+            shape1=(kf1.camera.height, kf1.camera.width) if kf1.camera is not None else None,
+            shape2=(kf2.camera.height, kf2.camera.width) if kf2.camera is not None else None,
         )
         idxs1, idxs2 = matching_result.idxs1, matching_result.idxs2
         if __debug__:

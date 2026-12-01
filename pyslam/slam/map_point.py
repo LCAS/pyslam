@@ -349,6 +349,9 @@ class MapPoint(MapPointBase):
 
         self.semantic_des = None  # semantic descriptor (continuously updated)
         self.semantic_color = None  # semantic color (continuously updated)
+        self.sem_class = -1  # [KSI] semantic class id (-1=bg, 0=building, 4=trunk)
+        self.sem_conf = 0.0  # [KSI] aggregated YOLO mask confidence
+        self.des_sp = None  # [KSI] raw L2-normalised SuperPoint descriptor
 
         self.des = None  # best descriptor (continuously updated)
         self._min_distance, self._max_distance = 0, float("inf")  # depth infos
@@ -367,11 +370,21 @@ class MapPoint(MapPointBase):
                 # Ensure descriptor is flattened to 1D for consistent shape
                 self.des = keyframe.des[idxf].flatten()
                 level = keyframe.octaves[idxf]
+                _kc = getattr(keyframe, "kps_sem_class", None)
+                if _kc is not None and idxf < len(_kc):
+                    self.sem_class = int(_kc[idxf])
+                _kcf = getattr(keyframe, "kps_sem_conf", None)
+                if _kcf is not None and idxf < len(_kcf):
+                    self.sem_conf = float(_kcf[idxf])
+                _kdsp = getattr(keyframe, "des_sp", None)
+                if _kdsp is not None and idxf < len(_kdsp):
+                    self.des_sp = _kdsp[idxf].flatten().copy()
                 if keyframe.kps_sem is not None:
                     self.semantic_des = keyframe.kps_sem[idxf]
-                    self.semantic_color = SemanticMappingShared.sem_des_to_rgb(
-                        self.semantic_des, bgr=False
-                    )
+                    if SemanticMappingShared.sem_des_to_rgb is not None:
+                        self.semantic_color = SemanticMappingShared.sem_des_to_rgb(
+                            self.semantic_des, bgr=False
+                        )
             else:
                 level = 0
             level_scale_factor = FeatureTrackerShared.feature_manager.scale_factors[level]
@@ -564,6 +577,12 @@ class MapPoint(MapPointBase):
             # return min([FeatureTrackerShared.descriptor_distance(d, descriptor) for d in self.descriptors()])
             return FeatureTrackerShared.descriptor_distance(self.des, descriptor)
 
+    def min_des_sp_distance(self, descriptor_sp):
+        with self._lock_features:
+            if self.des_sp is None or descriptor_sp is None:
+                return float("inf")
+            return FeatureTrackerShared.descriptor_distance(self.des_sp, descriptor_sp)
+
     def delete(self):
         if not self._is_bad:
             self.set_bad()
@@ -638,6 +657,7 @@ class MapPoint(MapPointBase):
         p.increase_visible(num_times_visible)
         p.increase_found(num_times_found)
         # p.update_info()
+        p.update_ksi_semantics(force=True)
         p.update_best_descriptor(force=True)
 
         # replace point observations in frames (done by frame.check_replaced_map_points())
@@ -698,6 +718,46 @@ class MapPoint(MapPointBase):
             )
             self.normal = normal
 
+    def update_ksi_semantics(self, force=False):
+        with self._lock_features:
+            if self._is_bad:
+                return
+            observations = list(self._observations.items())
+        if not observations:
+            return
+        votes = {}
+        conf_sums = {}
+        conf_cnts = {}
+        total_w = 0.0
+        for kf, idx in observations:
+            if kf.is_bad():
+                continue
+            kc = getattr(kf, "kps_sem_class", None)
+            if kc is None or idx >= len(kc):
+                continue
+            cls = int(kc[idx])
+            kcf = getattr(kf, "kps_sem_conf", None)
+            cval = float(kcf[idx]) if (kcf is not None and idx < len(kcf)) else (0.5 if cls >= 0 else 0.0)
+            w = max(0.25, cval) if cls >= 0 else 0.5
+            votes[cls] = votes.get(cls, 0.0) + w
+            total_w += w
+            if cls >= 0:
+                conf_sums[cls] = conf_sums.get(cls, 0.0) + cval
+                conf_cnts[cls] = conf_cnts.get(cls, 0) + 1
+        if total_w <= 0.0:
+            return
+        static_votes = {c: v for c, v in votes.items() if c >= 0}
+        chosen = -1
+        chosen_conf = 0.0
+        if static_votes:
+            best_static = max(static_votes, key=static_votes.get)
+            if static_votes[best_static] >= 0.35 * total_w:
+                chosen = int(best_static)
+                chosen_conf = float(conf_sums[best_static] / max(1, conf_cnts[best_static]))
+        with self._lock_features:
+            self.sem_class = chosen
+            self.sem_conf = chosen_conf
+
     def update_best_descriptor(self, force=False):
         skip = False
         with self._lock_features:
@@ -708,12 +768,25 @@ class MapPoint(MapPointBase):
             ):  # implicit if self._num_observations > 1
                 self.num_observations_on_last_update_des = self._num_observations
                 observations = list(self._observations.items())
+                target_sem_class = self.sem_class
             else:
                 skip = True
 
         if skip or len(observations) == 0:
             return
-        descriptors = [kf.des[idx] for kf, idx in observations if not kf.is_bad()]
+        if target_sem_class >= 0:
+            descriptors = [
+                kf.des[idx]
+                for kf, idx in observations
+                if not kf.is_bad()
+                and getattr(kf, "kps_sem_class", None) is not None
+                and idx < len(kf.kps_sem_class)
+                and int(kf.kps_sem_class[idx]) == target_sem_class
+            ]
+            if not descriptors:
+                descriptors = [kf.des[idx] for kf, idx in observations if not kf.is_bad()]
+        else:
+            descriptors = [kf.des[idx] for kf, idx in observations if not kf.is_bad()]
 
         N = len(descriptors)
         if N >= 2:
@@ -728,6 +801,22 @@ class MapPoint(MapPointBase):
             # Single descriptor case - just use it
             with self._lock_features:
                 self.des = descriptors[0].copy()
+
+        sp_descriptors = [
+            kf.des_sp[idx]
+            for kf, idx in observations
+            if not kf.is_bad() and getattr(kf, "des_sp", None) is not None and idx < len(kf.des_sp)
+        ]
+        if len(sp_descriptors) >= 2:
+            D_sp = np.array(
+                [FeatureTrackerShared.descriptor_distances(d, sp_descriptors) for d in sp_descriptors]
+            )
+            best_sp = int(np.argmin(np.median(D_sp, axis=1)))
+            with self._lock_features:
+                self.des_sp = sp_descriptors[best_sp].copy()
+        elif len(sp_descriptors) == 1:
+            with self._lock_features:
+                self.des_sp = sp_descriptors[0].copy()
 
     def update_semantics(self, semantic_fusion_method, force=False):
         skip = False
@@ -753,14 +842,16 @@ class MapPoint(MapPointBase):
             fused_semantics = semantic_fusion_method(semantics)
             with self._lock_features:
                 self.semantic_des = fused_semantics
-                self.semantic_color = SemanticMappingShared.sem_des_to_rgb(
-                    fused_semantics, bgr=False
-                )
+                if SemanticMappingShared.sem_des_to_rgb is not None:
+                    self.semantic_color = SemanticMappingShared.sem_des_to_rgb(
+                        fused_semantics, bgr=False
+                    )
 
     def update_info(self):
         # if self._is_bad:
         #    return
         self.update_normal_and_depth()
+        self.update_ksi_semantics()
         self.update_best_descriptor()
 
     # predict detection level from pyslam.slam.map point distance

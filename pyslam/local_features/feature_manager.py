@@ -56,6 +56,7 @@ from .feature_shitomasi import ShiTomasiDetector
 
 # import and check
 SuperPointFeature2D = import_from("pyslam.local_features.feature_superpoint", "SuperPointFeature2D")
+KSIFeature2D = import_from("pyslam.local_features.feature_ksi", "KSIFeature2D")
 XfeatFeature2D = import_from("pyslam.local_features.feature_xfeat", "XFeat2D")
 TfeatFeature2D = import_from("pyslam.local_features.feature_tfeat", "TfeatFeature2D")
 Orbslam2Feature2D = import_from("pyslam.local_features.feature_orbslam2", "Orbslam2Feature2D")
@@ -408,6 +409,17 @@ class FeatureManager:
                 self.force_multiscale_detect_and_compute = True  # force it since SUPERPOINT cannot compute descriptors separately from keypoints
             #
             #
+        elif self.detector_type == FeatureDetectorTypes.KSI:
+            self.num_levels = 1  # force
+            self.need_color_image = True  # KSI YOLOv9 requires BGR color frames
+            self.oriented_features = False
+            self.keypoint_filter_type = KeyPointFilterTypes.NONE
+            self._feature_detector = KSIFeature2D(self.num_features, use_semantics=True)
+        elif self.detector_type == FeatureDetectorTypes.KSI_SP:
+            self.num_levels = 1  # force
+            self.oriented_features = False
+            self.keypoint_filter_type = KeyPointFilterTypes.NONE
+            self._feature_detector = KSIFeature2D(self.num_features, use_semantics=False)
         elif self.detector_type == FeatureDetectorTypes.XFEAT:
             self.oriented_features = False
             self._feature_detector = XfeatFeature2D(self.num_features)
