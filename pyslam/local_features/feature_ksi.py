@@ -273,6 +273,7 @@ class KSIFeature2D(BaseFeature2D):
                 "remove_borders": 4,
             }
             self.extractor = SuperPoint(sp_cfg).eval().to(self.device)
+            self.extractor.device = self.device
             self.yolo = None
             if self.use_semantics:
                 from ultralytics import YOLO
@@ -451,10 +452,9 @@ class KSIFeature2D(BaseFeature2D):
                     if self.filter_dynamic and not legacy_faulty and len(dyn_m) > 0 and len(pts_xy) > 0:
                         on_dyn = assign_nearest_masks_exact(dyn_m, pts_xy, max_dist=2.0) >= 0
                         keep = ~on_dyn
-                        if int(np.count_nonzero(keep)) >= 32:
-                            pts_xy = pts_xy[keep]
-                            scores = scores[keep]
-                            desc_nd = desc_nd[torch.from_numpy(keep).to(desc_nd.device)]
+                        pts_xy = pts_xy[keep].reshape(-1, 2)
+                        scores = scores[keep]
+                        desc_nd = desc_nd[torch.from_numpy(keep).to(desc_nd.device)]
                     des_sp = np.ascontiguousarray(desc_nd.detach().cpu().numpy().astype(np.float32))
                     sem_indexes = assign_nearest_masks_exact(static_m, pts_xy, max_dist=2.0).astype(
                         np.int32
@@ -467,14 +467,32 @@ class KSIFeature2D(BaseFeature2D):
                     masks_arg = static_m if static_m.shape[0] > 0 else None
                     with torch.no_grad():
                         out = self.extractor({"image": tensor}, masks_arg)
-                    pts_xy = out["keypoints"][0].detach().cpu().numpy().astype(np.float32)
-                    scores = out["scores"][0].detach().cpu().numpy().astype(np.float32)
-                    desc = out["descriptors"][0].detach().cpu().numpy()
-                    if desc.shape[0] != len(pts_xy) and desc.shape[1] == len(pts_xy):
-                        desc = desc.T
-                    des = np.ascontiguousarray(desc.astype(np.float32))
-                    des_sp = des
-                    sem_indexes = out["indexes"][0].detach().cpu().numpy().astype(np.int32)
+                        out_raw = (
+                            self.extractor({"image": tensor}, None)
+                            if masks_arg is not None
+                            else out
+                        )
+                    pts_xy = out["keypoints"][0].detach().cpu().numpy().astype(np.float32).reshape(-1, 2)
+                    scores = out["scores"][0].detach().cpu().numpy().astype(np.float32).reshape(-1)
+                    if len(pts_xy) > 0:
+                        des = np.ascontiguousarray(
+                            out["descriptors"][0].detach().cpu().numpy().T, dtype=np.float32
+                        )
+                        des_sp = np.ascontiguousarray(
+                            out_raw["descriptors"][0].detach().cpu().numpy().T, dtype=np.float32
+                        )
+                    else:
+                        des = np.zeros((0, 256), dtype=np.float32)
+                        des_sp = np.zeros((0, 256), dtype=np.float32)
+                    sem_indexes = out["indexes"][0].detach().cpu().numpy().astype(np.int32).reshape(-1)
+                    if self.filter_dynamic and not legacy_faulty and len(dyn_m) > 0 and len(pts_xy) > 0:
+                        on_dyn = assign_nearest_masks_exact(dyn_m, pts_xy, max_dist=2.0) >= 0
+                        keep = ~on_dyn
+                        pts_xy = pts_xy[keep].reshape(-1, 2)
+                        scores = scores[keep]
+                        des = np.ascontiguousarray(des[keep], dtype=np.float32)
+                        des_sp = np.ascontiguousarray(des_sp[keep], dtype=np.float32)
+                        sem_indexes = sem_indexes[keep]
 
                 sem_classes = np.where(
                     sem_indexes >= 0,

@@ -575,6 +575,37 @@ class Frame(FrameBase):
                 num_kps = len(self.kps)
                 self.points = np.full(num_kps, None, dtype=object)  # init map points
                 self.outliers = np.full(num_kps, False, dtype=bool)
+            elif self.kps is not None:
+                self.kps = np.zeros((0, 2), dtype=np.float32)
+                self.kpsu = np.zeros((0, 2), dtype=np.float32)
+                self.kpsn = np.zeros((0, 2), dtype=np.float32)
+                self.kps_scores = np.zeros((0,), dtype=np.float32)
+                self.octaves = np.zeros((0,), dtype=np.uint8)
+                self.sizes = np.zeros((0,), dtype=np.float32)
+                self.angles = np.zeros((0,), dtype=np.float32)
+                self.points = np.empty((0,), dtype=object)
+                self.outliers = np.zeros((0,), dtype=bool)
+                if depth is not None or img_right is not None:
+                    self.depths = np.zeros((0,), dtype=float)
+                    self.kps_ur = np.zeros((0,), dtype=float)
+                _fd = getattr(getattr(FeatureTrackerShared.feature_tracker, "feature_manager", None), "_feature_detector", None)
+                if getattr(_fd, "last_sem_indexes", None) is not None:
+                    self.kps_sem_idx = np.zeros((0,), dtype=np.int32)
+                    self.kps_on_instance = np.zeros((0,), dtype=np.uint8)
+                if getattr(_fd, "last_sem_classes", None) is not None:
+                    self.kps_sem_class = np.zeros((0,), dtype=np.int32)
+                if getattr(_fd, "last_sem_confs", None) is not None:
+                    self.kps_sem_conf = np.zeros((0,), dtype=np.float32)
+                _fd_des_sp = getattr(_fd, "last_des_sp", None)
+                if _fd_des_sp is not None:
+                    des_dim = _fd_des_sp.shape[1] if getattr(_fd_des_sp, "ndim", 0) == 2 else 256
+                    self.des_sp = np.zeros((0, des_dim), dtype=np.float32)
+                _fd_kps_sem = getattr(_fd, "last_kps_sem", None)
+                if _fd_kps_sem is not None:
+                    sem_dim = _fd_kps_sem.shape[1] if getattr(_fd_kps_sem, "ndim", 0) == 2 else 3
+                    self.kps_sem = np.zeros((0, sem_dim), dtype=np.float32)
+                if getattr(_fd, "last_sem_weight", None) is not None:
+                    self.kps_sem_weight = np.zeros((0,), dtype=np.float32)
 
             if self.kps_r is not None:
                 kps_data_r = np.ascontiguousarray(

@@ -362,7 +362,7 @@ class DescriptorFeatureTracker(FeatureTracker):
             else None
         )
         # convert from list of keypoints to an array of points
-        kps_cur = np.array([x.pt for x in kps_cur_raw], dtype=np.float32)
+        kps_cur = np.array([x.pt for x in kps_cur_raw], dtype=np.float32).reshape(-1, 2)
         shape1 = image_ref.shape[:2] if image_ref is not None else None
         shape2 = image_cur.shape[:2] if image_cur is not None else None
         matching_result = self.matcher.match(

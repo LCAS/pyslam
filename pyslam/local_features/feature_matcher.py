@@ -633,15 +633,15 @@ class FeatureMatcher:
                 return result
             if not isinstance(kps1, np.ndarray) or kps1.dtype != np.float32:
                 inferred_s1 = np.array([k.response for k in kps1], dtype=np.float32)
-                pts1 = np.array([k.pt for k in kps1], dtype=np.float32)
+                pts1 = np.array([k.pt for k in kps1], dtype=np.float32).reshape(-1, 2)
             else:
-                pts1 = kps1.astype(np.float32)
+                pts1 = kps1.astype(np.float32).reshape(-1, 2)
                 inferred_s1 = np.ones(len(pts1), dtype=np.float32)
             if not isinstance(kps2, np.ndarray) or kps2.dtype != np.float32:
                 inferred_s2 = np.array([k.response for k in kps2], dtype=np.float32)
-                pts2 = np.array([k.pt for k in kps2], dtype=np.float32)
+                pts2 = np.array([k.pt for k in kps2], dtype=np.float32).reshape(-1, 2)
             else:
-                pts2 = kps2.astype(np.float32)
+                pts2 = kps2.astype(np.float32).reshape(-1, 2)
                 inferred_s2 = np.ones(len(pts2), dtype=np.float32)
             sc1 = np.asarray(scores1, dtype=np.float32).reshape(-1) if scores1 is not None else inferred_s1
             sc2 = np.asarray(scores2, dtype=np.float32).reshape(-1) if scores2 is not None else inferred_s2
