@@ -278,12 +278,9 @@ class MapPointBase(object):
             # remove point from frame
             if idx is not None:
                 if __debug__:
-                    assert self == frame.get_point_match(idx)
+                    cur_match = frame.get_point_match(idx)
+                    assert cur_match is None or self == cur_match
                 frame_remove_point_match = True
-                if __debug__:
-                    assert (
-                        not self in frame.get_points()
-                    )  # checking there are no multiple instances
             else:
                 frame_remove_point = True
             try:
@@ -294,6 +291,8 @@ class MapPointBase(object):
         # Make external calls outside of lock context
         if frame_remove_point_match:
             frame.remove_point_match(idx)
+            if __debug__:
+                assert self not in frame.get_points()
         if frame_remove_point:
             frame.remove_point(self)
 
