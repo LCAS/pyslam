@@ -51,6 +51,15 @@ from .keyframe import KeyFrame
 
 
 # Continuously syncs the g2o.Flag with the shared boolean variable.
+
+def _semantic_weight(kps_sem, idx):
+    # Semantic weight w scales an observation's information; outlier tests divide chi2 by w and
+    # Huber deltas scale by sqrt(w), so w changes influence but not which observations are rejected.
+    if Parameters.kUseSemanticsInOptimization and kps_sem is not None:
+        return float(SemanticMappingShared.get_semantic_weight(kps_sem[idx]))
+    return 1.0
+
+
 def sync_flag_fun(abort_flag, mp_abort_flag, print=print):
     print("sync_flag_fun: starting...")
     try:
@@ -130,6 +139,7 @@ def bundle_adjustment(
     thHuberStereo = math.sqrt(7.815)  # chi-square 3 DOFS
 
     graph_keyframes, graph_points, graph_edges = {}, {}, {}
+    edge_w = {}  # edge -> semantic weight
 
     # add frame vertices to graph
     for kf in (
@@ -186,10 +196,8 @@ def bundle_adjustment(
 
             # print('adding edge between point ', p.id,' and frame ', f.id)
             is_stereo_obs = kf_kps_ur_idx >= 0
-            invSigma2 = inv_level_sigmas2[kf.octaves[idx]]
-
-            if Parameters.kUseSemanticsInOptimization and kf.kps_sem is not None:
-                invSigma2 *= SemanticMappingShared.get_semantic_weight(kf.kps_sem[idx])
+            w = _semantic_weight(kf.kps_sem, idx)
+            invSigma2 = inv_level_sigmas2[kf.octaves[idx]] * w
 
             camera = kf.camera
 
@@ -202,7 +210,7 @@ def bundle_adjustment(
 
                 edge.set_information(eye3 * invSigma2)
                 if use_robust_kernel:
-                    edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberStereo))
+                    edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberStereo * math.sqrt(w)))
 
                 edge.fx = camera.fx
                 edge.fy = camera.fy
@@ -217,7 +225,7 @@ def bundle_adjustment(
 
                 edge.set_information(eye2 * invSigma2)
                 if use_robust_kernel:
-                    edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberMono))
+                    edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberMono * math.sqrt(w)))
 
                 edge.fx = camera.fx
                 edge.fy = camera.fy
@@ -226,6 +234,7 @@ def bundle_adjustment(
 
             opt.add_edge(edge)
             graph_edges[edge] = is_stereo_obs
+            edge_w[edge] = w
             num_edges += 1
 
     if abort_flag.value:
@@ -246,7 +255,7 @@ def bundle_adjustment(
         # check inliers observation
         for edge, is_stereo in graph_edges.items():
 
-            edge_chi2 = edge.chi2()
+            edge_chi2 = edge.chi2() / edge_w[edge]
             chi2_check_failure = (edge_chi2 > chi2Stereo) if is_stereo else (edge_chi2 > chi2Mono)
             if chi2_check_failure or not edge.is_depth_positive():
                 edge.set_level(1)
@@ -451,10 +460,8 @@ def pose_optimization(frame, verbose=False, rounds=10):
 
             # add edge
             edge = None
-            invSigma2 = inv_level_sigmas2[frame.octaves[idx]]
-
-            if Parameters.kUseSemanticsInOptimization and frame.kps_sem is not None:
-                invSigma2 *= SemanticMappingShared.get_semantic_weight(frame.kps_sem[idx])
+            w = _semantic_weight(frame.kps_sem, idx)
+            invSigma2 = inv_level_sigmas2[frame.octaves[idx]] * w
 
             if is_stereo_obs:
                 # print('adding stereo edge between point ', p.id,' and frame ', frame.id)
@@ -464,7 +471,7 @@ def pose_optimization(frame, verbose=False, rounds=10):
                 edge.set_measurement(obs)
 
                 edge.set_information(eye3 * invSigma2)
-                edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberStereo))
+                edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberStereo * math.sqrt(w)))
 
                 edge.fx = fx
                 edge.fy = fy
@@ -480,7 +487,7 @@ def pose_optimization(frame, verbose=False, rounds=10):
                 edge.set_measurement(frame_kpsu_idx)
 
                 edge.set_information(eye2 * invSigma2)
-                edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberMono))
+                edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberMono * math.sqrt(w)))
 
                 edge.fx = fx
                 edge.fy = fy
@@ -490,7 +497,7 @@ def pose_optimization(frame, verbose=False, rounds=10):
 
             opt.add_edge(edge)
 
-            edge_data.append((edge, idx, is_stereo_obs))  # one edge per point
+            edge_data.append((edge, idx, is_stereo_obs, w))  # one edge per point
             num_point_edges += 1
 
     if num_point_edges < 3:
@@ -515,11 +522,11 @@ def pose_optimization(frame, verbose=False, rounds=10):
 
         num_bad_point_edges = 0
 
-        for edge, idx, is_stereo_obs in edge_data:
+        for edge, idx, is_stereo_obs, w in edge_data:
             if frame.outliers[idx]:
                 edge.compute_error()
 
-            chi2 = edge.chi2()
+            chi2 = edge.chi2() / w
 
             # is_stereo_obs = frame.kps_ur is not None and frame.kps_ur[idx]>=0
 
@@ -568,8 +575,8 @@ def pose_optimization(frame, verbose=False, rounds=10):
     if draw_chi2_histograms:
         chi2_mono_vals = []
         chi2_stereo_vals = []
-        for edge, idx, is_stereo_obs in edge_data:
-            chi2 = edge.chi2()
+        for edge, idx, is_stereo_obs, w in edge_data:
+            chi2 = edge.chi2() / w
             if is_stereo_obs:
                 chi2_stereo_vals.append(chi2)
             else:
@@ -658,6 +665,7 @@ def local_bundle_adjustment(
     thHuberStereo = math.sqrt(7.815)  # chi-square 3 DOFS
 
     graph_keyframes, graph_points, graph_edges = {}, {}, {}
+    edge_w = {}  # edge -> semantic weight
 
     # add frame vertices to graph
     for kf in good_keyframes:
@@ -723,10 +731,8 @@ def local_bundle_adjustment(
             kf_kps_ur_p_idx = kf.kps_ur[p_idx] if kf.kps_ur is not None else -1
 
             is_stereo_obs = kf_kps_ur_p_idx >= 0
-            invSigma2 = inv_level_sigmas2[kf.octaves[p_idx]]
-
-            if Parameters.kUseSemanticsInOptimization and kf.kps_sem is not None:
-                invSigma2 *= SemanticMappingShared.get_semantic_weight(kf.kps_sem[p_idx])
+            w = _semantic_weight(kf.kps_sem, p_idx)
+            invSigma2 = inv_level_sigmas2[kf.octaves[p_idx]] * w
 
             camera = kf.camera
 
@@ -736,7 +742,7 @@ def local_bundle_adjustment(
                 edge.set_measurement(obs)
 
                 edge.set_information(eye3 * invSigma2)
-                edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberStereo))
+                edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberStereo * math.sqrt(w)))
 
                 edge.bf = camera.bf
             else:
@@ -744,7 +750,7 @@ def local_bundle_adjustment(
                 edge.set_measurement(kf_kpsu_p_idx)
 
                 edge.set_information(eye2 * invSigma2)
-                edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberMono))
+                edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberMono * math.sqrt(w)))
 
             edge.fx, edge.fy, edge.cx, edge.cy = camera.fx, camera.fy, camera.cx, camera.cy
 
@@ -753,6 +759,7 @@ def local_bundle_adjustment(
             opt.add_edge(edge)
 
             graph_edges[edge] = (p, kf, p_idx, is_stereo_obs)  # one has kf.points[p_idx] == p
+            edge_w[edge] = w
             num_edges += 1
 
     if verbose:
@@ -780,7 +787,7 @@ def local_bundle_adjustment(
             # if p.is_bad(): # redundant check since the considered points come from good_points
             #     continue
 
-            edge_chi2 = edge.chi2()
+            edge_chi2 = edge.chi2() / edge_w[edge]
             chi2_check_failure = (edge_chi2 > chi2Stereo) if is_stereo else (edge_chi2 > chi2Mono)
             if chi2_check_failure or not edge.is_depth_positive():
                 edge.set_level(1)
@@ -804,7 +811,7 @@ def local_bundle_adjustment(
 
         assert kf.get_point_match(p_idx) is p
 
-        if edge.chi2() > chi2_limits[is_stereo] or not edge.is_depth_positive():
+        if edge.chi2() / edge_w[edge] > chi2_limits[is_stereo] or not edge.is_depth_positive():
             num_bad_observations += 1
             outliers_edge_data.append((p, kf, p_idx, is_stereo))
 
@@ -888,6 +895,7 @@ def lba_optimization_process(
         opt.set_force_stop_flag(abort_flag)
 
         graph_keyframes, graph_points, graph_edges = {}, {}, {}
+        edge_w = {}  # edge -> semantic weight
 
         # add frame vertices to graph
         for kf in good_keyframes.values():
@@ -946,10 +954,8 @@ def lba_optimization_process(
                 kf_kps_ur_p_idx = kf.kps_ur[p_idx] if kf.kps_ur is not None else -1
 
                 is_stereo_obs = kf_kps_ur_p_idx >= 0
-                invSigma2 = inv_level_sigmas2[kf.octaves[p_idx]]
-
-                if Parameters.kUseSemanticsInOptimization and kf.kps_sem is not None:
-                    invSigma2 *= SemanticMappingShared.get_semantic_weight(kf.kps_sem[p_idx])
+                w = _semantic_weight(kf.kps_sem, p_idx)
+                invSigma2 = inv_level_sigmas2[kf.octaves[p_idx]] * w
 
                 if is_stereo_obs:
                     edge = g2o.EdgeStereoSE3ProjectXYZ()
@@ -957,7 +963,7 @@ def lba_optimization_process(
                     edge.set_measurement(obs)
 
                     edge.set_information(eye3 * invSigma2)
-                    edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberStereo))
+                    edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberStereo * math.sqrt(w)))
 
                     edge.bf = kf.camera.bf
                 else:
@@ -965,7 +971,7 @@ def lba_optimization_process(
                     edge.set_measurement(kf_kpsu_p_idx)
 
                     edge.set_information(eye2 * invSigma2)
-                    edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberMono))
+                    edge.set_robust_kernel(g2o.RobustKernelHuber(thHuberMono * math.sqrt(w)))
 
                 edge.fx, edge.fy, edge.cx, edge.cy = (
                     kf.camera.fx,
@@ -979,6 +985,7 @@ def lba_optimization_process(
                 opt.add_edge(edge)
 
                 graph_edges[edge] = (p, kf, p_idx, is_stereo_obs)
+                edge_w[edge] = w
                 num_edges += 1
 
         if verbose:
@@ -1010,7 +1017,7 @@ def lba_optimization_process(
                 # if p.is_bad(): # redundant check since the considered points come from good_points
                 #     continue
 
-                edge_chi2 = edge.chi2()
+                edge_chi2 = edge.chi2() / edge_w[edge]
                 chi2_check_failure = (
                     (edge_chi2 > chi2Stereo) if is_stereo else (edge_chi2 > chi2Mono)
                 )
@@ -1039,7 +1046,7 @@ def lba_optimization_process(
 
             assert kf.get_point_match(p_idx) is p
 
-            if edge.chi2() > chi2_limits[is_stereo] or not edge.is_depth_positive():
+            if edge.chi2() / edge_w[edge] > chi2_limits[is_stereo] or not edge.is_depth_positive():
                 num_bad_observations += 1
                 outliers_edge_data.append((p, kf, p_idx, is_stereo))
 
@@ -1279,6 +1286,7 @@ def optimize_sim3(
 
     edges_12 = []
     edges_21 = []
+    weights_12_21 = []
     vertex_indices = []
 
     delta_huber = np.sqrt(th2)
@@ -1318,13 +1326,10 @@ def optimize_sim3(
             edge_12.set_vertex(0, optimizer.vertex(vertex_id2))
             edge_12.set_vertex(1, optimizer.vertex(0))
             edge_12.set_measurement(kf1.kpsu[i])
-            invSigma2_12 = inv_level_sigmas2[kf1.octaves[i]]
-
-            if Parameters.kUseSemanticsInOptimization and kf1.kps_sem is not None:
-                invSigma2_12 *= SemanticMappingShared.get_semantic_weight(kf1.kps_sem[i])
-
+            w12 = _semantic_weight(kf1.kps_sem, i)
+            invSigma2_12 = inv_level_sigmas2[kf1.octaves[i]] * w12
             edge_12.set_information(eye2 * invSigma2_12)
-            edge_12.set_robust_kernel(g2o.RobustKernelHuber(delta_huber))
+            edge_12.set_robust_kernel(g2o.RobustKernelHuber(delta_huber * math.sqrt(w12)))
             optimizer.add_edge(edge_12)
 
             # Create and set edge 21 (project mp1_1 on camera 2 by using sim3(R21, t21, s21).inverse() to transform mp1_1 in mp1_2)
@@ -1332,17 +1337,15 @@ def optimize_sim3(
             edge_21.set_vertex(0, optimizer.vertex(vertex_id1))
             edge_21.set_vertex(1, optimizer.vertex(0))
             edge_21.set_measurement(kf2.kpsu[index2])
-            invSigma2_21 = inv_level_sigmas2[kf2.octaves[index2]]
-
-            if Parameters.kUseSemanticsInOptimization and kf2.kps_sem is not None:
-                invSigma2_21 *= SemanticMappingShared.get_semantic_weight(kf2.kps_sem[index2])
-
+            w21 = _semantic_weight(kf2.kps_sem, index2)
+            invSigma2_21 = inv_level_sigmas2[kf2.octaves[index2]] * w21
             edge_21.set_information(eye2 * invSigma2_21)
-            edge_21.set_robust_kernel(g2o.RobustKernelHuber(delta_huber))
+            edge_21.set_robust_kernel(g2o.RobustKernelHuber(delta_huber * math.sqrt(w21)))
             optimizer.add_edge(edge_21)
 
             edges_12.append(edge_12)
             edges_21.append(edge_21)
+            weights_12_21.append((w12, w21))
             vertex_indices.append(i)
 
             num_correspondences += 1
@@ -1361,11 +1364,12 @@ def optimize_sim3(
     num_bad = 0
     for i, edge_12 in enumerate(edges_12):
         edge_21 = edges_21[i]
+        w12, w21 = weights_12_21[i]
 
         if (
-            edge_12.chi2() > th2
+            edge_12.chi2() / w12 > th2
             or not edge_12.is_depth_positive()
-            or edge_21.chi2() > th2
+            or edge_21.chi2() / w21 > th2
             or not edge_21.is_depth_positive()
         ):
             index = vertex_indices[i]
@@ -1395,14 +1399,15 @@ def optimize_sim3(
     num_inliers = 0
     for i, edge_12 in enumerate(edges_12):
         edge_21 = edges_21[i]
+        w12, w21 = weights_12_21[i]
 
         if (
             edge_12 and edge_21
         ):  # we need to check for Nones potentially set by the first inlier check
             if (
-                edge_12.chi2() > th2
+                edge_12.chi2() / w12 > th2
                 or not edge_12.is_depth_positive()
-                or edge_21.chi2() > th2
+                or edge_21.chi2() / w21 > th2
                 or not edge_21.is_depth_positive()
             ):
                 index = vertex_indices[i]
