@@ -260,7 +260,8 @@ class KSIFeature2D(BaseFeature2D):
             self.yolo_classes = list(DEFAULT_FUSION_CLASSES)
 
         self.yolo_conf = float(os.environ.get("KSI_YOLO_CONF", "0.2"))
-        self.filter_dynamic = os.environ.get("KSI_FILTER_DYNAMIC", "1") != "0"
+        # Off by default: upstream LCAS/KSI does not mask dynamic classes; enabling it for KSI arms only confounds the comparison.
+        self.filter_dynamic = os.environ.get("KSI_FILTER_DYNAMIC", "0").lower() in ("1", "true", "yes", "on")
         self.use_sem_weight = (
             self.use_semantics
             and bool(os.environ.get("KSI_SEM_WEIGHT"))

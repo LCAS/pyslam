@@ -405,6 +405,13 @@ def loop_detector_config_check(
             or descriptor_type_to_check == FeatureDescriptorTypes.ORB
         ):
             return
+        # SUPERPOINT and KSI_SP share identical 256-D SuperPoint weights/descriptors
+        _sp_types = (FeatureDescriptorTypes.SUPERPOINT, FeatureDescriptorTypes.KSI_SP)
+        if (
+            loop_detector.vocabulary_data.descriptor_type in _sp_types
+            and descriptor_type_to_check in _sp_types
+        ):
+            return
         if descriptor_type_to_check != loop_detector.vocabulary_data.descriptor_type:
             message = f"loop_detector_config_check: ERROR: incompatible vocabulary type!"
             message += f"\n\t The loaded vocabulary_data.descriptor_type is {loop_detector.vocabulary_data.descriptor_type.name}."
