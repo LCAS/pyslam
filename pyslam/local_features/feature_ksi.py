@@ -15,7 +15,7 @@
 *      SuperPoint confidence scores (`last_scores`) without hijacking
 *      cv2.KeyPoint.response for bundle-adjustment weights.
 *   5. Supports `use_semantics=False` (KSI_SP) as a true matched non-semantic
-*      SuperPoint control (nms_radius=4, keypoint_threshold=0.005, no +0.5 px shift).
+*      SuperPoint control (same detector settings and no +0.5 px shift).
 """
 from __future__ import annotations
 
@@ -179,12 +179,14 @@ def fuse_ksi_descriptors_batched(
     mask_indexes: np.ndarray,
     semenc: torch.nn.Module,
     device: torch.device,
+    sem_alpha: float | None = None,
 ) -> np.ndarray:
     """Batched equivalent of LCAS/KSI's per-keypoint semantic descriptor fusion.
 
     Upstream encodes each active mask (float32 in {0, 255}, interpolated
     bilinearly to 128x128) with ``semenc``, adds the 256-D semantic code to the
     256-D SuperPoint descriptor, and L2-normalizes the resulting (N, 256) array.
+    Setting ``sem_alpha`` weights the L2-normalized code before addition.
     """
     if sp_desc_nd.shape[0] == 0:
         return np.zeros((0, sp_desc_nd.shape[1]), dtype=np.float32)
@@ -203,6 +205,8 @@ def fuse_ksi_descriptors_batched(
         )
         with torch.no_grad():
             encoded = semenc(mask_128)  # (U, 256)
+            if sem_alpha is not None:
+                encoded = sem_alpha * F.normalize(encoded, p=2, dim=1)
         pos_t = torch.from_numpy(active_pos).to(device=device, dtype=torch.long)
         inv_t = torch.from_numpy(inv).to(device=device, dtype=torch.long)
         fused[pos_t] = fused[pos_t] + encoded[inv_t]
@@ -227,6 +231,24 @@ def convert_ksi_to_keypoints(
     return kps
 
 
+def ksi_superpoint_config(num_features: int) -> dict:
+    return {
+        "nms_radius": int(os.environ.get("KSI_SP_NMS") or 4),
+        "keypoint_threshold": float(os.environ.get("KSI_SP_THRESHOLD") or 0.005),
+        "max_keypoints": num_features,
+        "remove_borders": 4,
+    }
+
+
+def ksi_sem_alpha_from_env(fast_extractor: bool) -> float | None:
+    alpha = os.environ.get("KSI_SEM_ALPHA")
+    if not alpha:
+        return None
+    if not fast_extractor:
+        raise ValueError("KSI_SEM_ALPHA requires KSI_FAST_EXTRACTOR=1")
+    return float(alpha)
+
+
 class KSIFeature2D(BaseFeature2D):
     """pySLAM interface for LCAS/KSI semantic SuperPoint (and matched KSI_SP)."""
 
@@ -245,6 +267,7 @@ class KSIFeature2D(BaseFeature2D):
         yolo_dev_env = os.environ.get("KSI_YOLO_DEVICE", "").strip()
         self.yolo_device = yolo_dev_env if yolo_dev_env else str(self.device)
         self.fast_extractor = os.environ.get("KSI_FAST_EXTRACTOR", "1") != "0"
+        self.sem_alpha = ksi_sem_alpha_from_env(self.fast_extractor)
 
         self.keypoint_size = 20.0
         # Default [0, 4] = building + trunk, matching upstream LCAS/KSI scripts.
@@ -288,12 +311,7 @@ class KSIFeature2D(BaseFeature2D):
         def _init(root: str) -> None:
             from models.superpoint import SuperPoint
 
-            sp_cfg = {
-                "nms_radius": 4,
-                "keypoint_threshold": 0.005,
-                "max_keypoints": self.num_features,
-                "remove_borders": 4,
-            }
+            sp_cfg = ksi_superpoint_config(self.num_features)
             self.extractor = SuperPoint(sp_cfg).eval().to(self.device)
             self.extractor.device = self.device
             self.yolo = None
@@ -481,7 +499,8 @@ class KSIFeature2D(BaseFeature2D):
                         np.int32
                     )
                     des = fuse_ksi_descriptors_batched(
-                        desc_nd, static_m, sem_indexes, self.extractor.semenc, self.device
+                        desc_nd, static_m, sem_indexes, self.extractor.semenc, self.device,
+                        sem_alpha=self.sem_alpha,
                     )
                 else:
                     tensor = torch.from_numpy(gray / 255.0).float()[None, None].to(self.device)

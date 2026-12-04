@@ -203,12 +203,13 @@ class LoopDetectorConfigs:
     _KSI_VLAD_DIR = os.path.abspath(
         os.path.join(os.path.dirname(__file__), "..", "..", "data", "vlad_vocab")
     )
+    _KSI_VLAD_OVERRIDE = os.environ.get("KSI_VLAD_VOCAB")
     VLAD_SUPERPOINT = dict(
         global_descriptor_type=GlobalDescriptorType.VLAD,
         local_feature_manager_config=None,
         local_descriptor_aggregation_type=LocalDescriptorAggregationType.VLAD,
         vocabulary_data=VocabularyData(
-            vocab_file_path=os.path.join(_KSI_VLAD_DIR, "vlad_superpoint_c8.pt"),
+            vocab_file_path=os.path.join(_KSI_VLAD_DIR, _KSI_VLAD_OVERRIDE or "vlad_superpoint_c8.pt"),
             descriptor_type=FeatureDescriptorTypes.SUPERPOINT,
             descriptor_dimension=256,
         ),
@@ -218,7 +219,7 @@ class LoopDetectorConfigs:
         local_feature_manager_config=None,
         local_descriptor_aggregation_type=LocalDescriptorAggregationType.VLAD,
         vocabulary_data=VocabularyData(
-            vocab_file_path=os.path.join(_KSI_VLAD_DIR, "vlad_ksi_c8.pt"),
+            vocab_file_path=os.path.join(_KSI_VLAD_DIR, _KSI_VLAD_OVERRIDE or "vlad_ksi_c8.pt"),
             descriptor_type=FeatureDescriptorTypes.KSI,
             descriptor_dimension=256,
         ),
