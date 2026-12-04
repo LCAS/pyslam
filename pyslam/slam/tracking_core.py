@@ -22,6 +22,7 @@ import cv2
 
 # Import MapPoint locally to avoid circular imports
 from pyslam.config_parameters import Parameters
+from pyslam.slam import ksi_hooks
 from pyslam.slam.map_point import MapPoint
 from pyslam.slam.frame import Frame
 from pyslam.slam.keyframe import KeyFrame
@@ -182,7 +183,7 @@ class TrackingCore:
                 p_cur is not None
             ):  # and p_cur.num_observations() > 0: # if we already matched p_cur => no need to propagate anything
                 continue
-            des_distance = p_ref.min_des_distance(f_cur.des[idx_cur])
+            des_distance = ksi_hooks.mp_descriptor_distance(p_ref, f_cur, idx_cur)
             if des_distance > max_descriptor_distance:
                 continue
             if p_ref.add_frame_view(

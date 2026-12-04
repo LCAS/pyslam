@@ -31,6 +31,7 @@ from pyslam.config_parameters import Parameters
 from pyslam.local_features.feature_manager import feature_manager_factory
 from pyslam.local_features.feature_manager_configs import FeatureManagerConfigs
 from pyslam.local_features.feature_types import FeatureDescriptorTypes
+from pyslam.slam import ksi_hooks
 from pyslam.slam.feature_tracker_shared import SlamFeatureManagerInfo
 
 from .loop_detector_base import LoopDetectorBase
@@ -410,7 +411,14 @@ def loop_detector_config_check(
         _sp_types = (FeatureDescriptorTypes.SUPERPOINT, FeatureDescriptorTypes.KSI_SP)
         if (
             loop_detector.vocabulary_data.descriptor_type in _sp_types
-            and descriptor_type_to_check in _sp_types
+            and (
+                descriptor_type_to_check in _sp_types
+                or (
+                    ksi_hooks.KSI_MATCH_DES_SP
+                    and loop_detector.local_feature_manager is None
+                    and descriptor_type_to_check == FeatureDescriptorTypes.KSI
+                )
+            )
         ):
             return
         if descriptor_type_to_check != loop_detector.vocabulary_data.descriptor_type:
