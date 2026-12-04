@@ -6,9 +6,32 @@ module so upstream pySLAM files stay concise and easy to rebase.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from pyslam.config_parameters import Parameters
+
+
+KSI_MATCH_DES_SP: bool = os.environ.get("KSI_MATCH_DES_SP") == "1"
+
+
+def match_descriptors(frame) -> np.ndarray:
+    """Select raw SuperPoint descriptors for matching when available and enabled."""
+    if KSI_MATCH_DES_SP:
+        des_sp = getattr(frame, "des_sp", None)
+        if des_sp is not None:
+            return des_sp
+    return frame.des
+
+
+def mp_descriptor_distance(mp, frame, idx: int) -> float:
+    """Compare a map point and keypoint in the same descriptor space."""
+    if KSI_MATCH_DES_SP and getattr(mp, "des_sp", None) is not None:
+        des_sp = getattr(frame, "des_sp", None)
+        if des_sp is not None:
+            return mp.min_des_sp_distance(des_sp[idx])
+    return mp.min_des_distance(frame.des[idx])
 
 
 def init_frame_ksi_metadata(frame, detector, num_kps: int) -> None:
