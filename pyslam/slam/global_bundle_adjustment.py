@@ -26,6 +26,7 @@ import threading
 
 import numpy as np
 import cv2
+from collections import deque
 from enum import Enum
 import traceback
 import g2o
@@ -396,9 +397,10 @@ class GlobalBundleAdjustment:
                 print(f"GlobalBundleAdjustment: correcting keyframes...")
 
                 # Correct keyframes starting at map first keyframe
-                keyframes_to_check = list(self.map.keyframe_origins)
+                keyframes_to_check = deque(self.map.keyframe_origins)
+                visited = set(keyframes_to_check)
                 while keyframes_to_check:
-                    keyframe = keyframes_to_check.pop(0)
+                    keyframe = keyframes_to_check.popleft()
                     child_keyframes = keyframe.get_children()
                     Twc = keyframe.Twc()
 
@@ -410,6 +412,13 @@ class GlobalBundleAdjustment:
 
                     # propagate the correction to children
                     for child in child_keyframes:
+                        if child in visited:
+                            GlobalBundleAdjustment.print(
+                                f"GlobalBundleAdjustment: WARNING: revisiting keyframe {child.id} "
+                                f"from keyframe {keyframe.id}. Skipping spanning-tree edge."
+                            )
+                            continue
+                        visited.add(child)
                         if child.GBA_kf_id != self.loop_kf_id:
                             # Only propagate if child was NOT optimized in current GBA
                             # if keyframe.Tcw_GBA is not None:

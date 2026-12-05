@@ -342,8 +342,9 @@ class MapPoint(MapPointBase):
     global_lock = Lock()  # shared global lock for blocking point position update
 
     def __init__(self, position, color, keyframe=None, idxf=None, id=None):
+        xyz = self._position_xyz(position)
         super().__init__(id)
-        self._pt = np.ascontiguousarray(position)  # position in the world frame
+        self._pt = xyz  # position in the world frame
 
         self.color = np.ascontiguousarray(color)
 
@@ -539,9 +540,17 @@ class MapPoint(MapPointBase):
             return np.concatenate([self._pt, np.array([1.0])], axis=0)
 
     def update_position(self, position):
+        xyz = self._position_xyz(position)
         with self.global_lock:
             with self._lock_pos:
-                self._pt = np.array(position)
+                self._pt = xyz
+
+    @staticmethod
+    def _position_xyz(position):
+        xyz = np.array(position, order="C")
+        if xyz.size != 3:
+            raise ValueError(f"MapPoint position must contain exactly 3 coordinates, got {xyz.shape}")
+        return xyz if xyz.ndim == 1 else xyz.reshape(3)
 
     def min_distance(self):
         with self._lock_pos:
