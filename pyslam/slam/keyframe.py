@@ -46,6 +46,7 @@ if typing.TYPE_CHECKING:
 class KeyFrameGraph(object):
     # Parent checks and both sides of a tree edge must change under the same lock.
     _lock_spanning_tree = Lock()
+    _warned_parent_refusal = False
 
     def __init__(self):
         self._lock_connections = Lock()
@@ -165,15 +166,24 @@ class KeyFrameGraph(object):
         with self._lock_spanning_tree:
             self.erase_child_no_lock_(keyframe)
 
+    def _is_map_origin(self):
+        slam_map = getattr(self, "map", None)
+        return slam_map is not None and self in slam_map.keyframe_origins
+
     def set_parent_no_lock_(self, keyframe):
+        if keyframe is not None and self._is_map_origin():
+            return False
+
         seen = {self}
         ancestor = keyframe
         while ancestor is not None:
             if ancestor in seen:
-                Printer.orange(
-                    f"KeyFrameGraph: WARNING: skipping parent {keyframe.id} for keyframe {self.id} "
-                    f"because its ancestry revisits keyframe {ancestor.id}"
-                )
+                if not self._warned_parent_refusal:
+                    self._warned_parent_refusal = True
+                    Printer.orange(
+                        f"KeyFrameGraph: WARNING: skipping parent {keyframe.id} "
+                        f"for keyframe {self.id} because its ancestry revisits keyframe {ancestor.id}"
+                    )
                 return False
             seen.add(ancestor)
             ancestor = ancestor.parent
@@ -181,8 +191,9 @@ class KeyFrameGraph(object):
         if self.parent is not None and self.parent is not keyframe:
             self.parent.erase_child_no_lock_(self)
         self.parent = keyframe
-        keyframe.add_child_no_lock_(self)
-        self.is_first_connection = False
+        if keyframe is not None:
+            keyframe.add_child_no_lock_(self)
+            self.is_first_connection = False
         return True
 
     def set_parent(self, keyframe):
@@ -542,7 +553,7 @@ class KeyFrame(Frame, KeyFrameGraph):
                 kf_max.add_connection_no_lock_(self, w_max)
 
             with self._lock_spanning_tree:
-                if self.is_first_connection and self.kid != 0:
+                if self.is_first_connection and self.kid != 0 and not self._is_map_origin():
                     for candidate, _ in covisible_keyframes:
                         if candidate is None or candidate._is_bad:
                             continue
