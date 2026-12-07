@@ -1443,11 +1443,8 @@ class Tracking:
                 f_cur.clean_outlier_map_points()
 
             if not Parameters.kLocalMappingOnSeparateThread:
-                while (
-                    self.local_mapping.queue_size() > 0
-                    and not self.local_mapping.is_stopped()
-                    and not self.local_mapping.is_stop_requested()
-                ):
+                # Finish mapping queued keyframes before a correction can acquire update_lock.
+                while self.local_mapping.queue_size() > 0:
                     self.local_mapping.is_running = True
                     self.local_mapping.step()
                     for kf in self.map.local_map.get_keyframes():

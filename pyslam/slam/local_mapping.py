@@ -26,10 +26,11 @@ import g2o
 from enum import Enum
 
 from collections import defaultdict
+from contextlib import nullcontext
 
 from threading import RLock, Thread, Condition
 from concurrent.futures import ThreadPoolExecutor
-from queue import Queue
+from queue import Empty, Queue
 
 from pyslam.config_parameters import Parameters
 
@@ -264,8 +265,13 @@ class LocalMapping:
             self.queue_condition.notify_all()
             self.set_opt_abort_flag(True)
 
-    # blocking call
     def pop_keyframe(self, timeout=Parameters.kLocalMappingTimeoutPopKeyframe):
+        if not Parameters.kLocalMappingOnSeparateThread:
+            try:
+                return self.queue.get_nowait()
+            except Empty:
+                return None
+
         with self.queue_condition:
             if self.queue.empty():
                 while self.queue.empty() and not self.stop_requested and not self.reset_requested:
@@ -346,13 +352,11 @@ class LocalMapping:
         separate_thread = Parameters.kLocalMappingOnSeparateThread
         if separate_thread and not self.is_running:
             return
-        with self.stop_mutex:
+        # Even failed corrections must let tracking finish its drain before clearing the queue.
+        with (nullcontext() if separate_thread else self.map.update_lock), self.stop_mutex:
             self.stopped = False
             self.stop_requested = False
-            if separate_thread:
-                while not self.queue.empty():
-                    self.queue.get()
-            # In single-thread mode, tracking drains the retained queue after correction.
+            empty_queue(self.queue)
             self.set_idle(True)
             LocalMapping.print(f"LocalMapping: released...")
 
@@ -365,14 +369,13 @@ class LocalMapping:
 
     def step(self):
         single_thread = not Parameters.kLocalMappingOnSeparateThread
-        if single_thread and (self.is_stopped() or self.is_stop_requested()):
-            # Tracking holds map.update_lock, which the correction needs before release().
+        if single_thread and self.queue.empty() and (self.is_stopped() or self.is_stop_requested()):
             self.set_idle(True)
             return
 
         if self.map.num_keyframes() > 0:
             if single_thread or not self.stop_requested:
-                ret = self.pop_keyframe()  # blocking call
+                ret = self.pop_keyframe()
                 if ret is not None:
                     (self.kf_cur, self.img_cur, self.img_cur_right, self.depth_cur) = ret
                     if self.kf_cur is not None:
@@ -456,8 +459,12 @@ class LocalMapping:
                 f"#fused map points: {total_fused_pts}, timing: {self.timer_pts_fusion.last_elapsed}"
             )
 
-        # reset optimization abort flag
-        self.set_opt_abort_flag(False)
+        if is_single_thread:
+            # A correction may abort BA, but the keyframe still needs its observations and links.
+            with self.stop_mutex:
+                self.set_opt_abort_flag(self.stop_requested)
+        else:
+            self.set_opt_abort_flag(False)
 
         if (self.queue.empty() and not self.is_stop_requested()) or is_single_thread:
 
