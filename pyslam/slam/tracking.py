@@ -1442,15 +1442,16 @@ class Tracking:
                 # with those points so we discard them in the frame.
                 f_cur.clean_outlier_map_points()
 
-                if need_new_kf:
-                    if not Parameters.kLocalMappingOnSeparateThread:
-                        self.local_mapping.is_running = True
-                        while self.local_mapping.queue_size() > 0:
-                            self.local_mapping.step()
-                            for kf in self.map.local_map.get_keyframes():
-                                kf.update_connections()
-                            # if self.kf_ref is not None:
-                            #     self.map.local_map.update(self.kf_ref)
+            if not Parameters.kLocalMappingOnSeparateThread:
+                while (
+                    self.local_mapping.queue_size() > 0
+                    and not self.local_mapping.is_stopped()
+                    and not self.local_mapping.is_stop_requested()
+                ):
+                    self.local_mapping.is_running = True
+                    self.local_mapping.step()
+                    for kf in self.map.local_map.get_keyframes():
+                        kf.update_connections()
 
         # end block {with self.map.update_lock:}
 

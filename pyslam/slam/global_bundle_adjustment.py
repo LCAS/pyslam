@@ -318,7 +318,9 @@ class GlobalBundleAdjustment:
         self.local_mapping.request_stop()
         # wait till local mapping is idle
         self.local_mapping.wait_idle(timeout=1.0, print=print)
-        while self.local_mapping.queue_size() > 0:
+        # Single-thread mapping resumes after correction. The spanning tree propagates
+        # corrections to map keyframes that were queued during GBA.
+        while Parameters.kLocalMappingOnSeparateThread and self.local_mapping.queue_size() > 0:
             time.sleep(0.1)
             Printer.yellow(
                 f"GlobalBundleAdjustment: waiting for local mapping to be idle and queue to be empty..."
@@ -396,6 +398,16 @@ class GlobalBundleAdjustment:
 
                 print(f"GlobalBundleAdjustment: correcting keyframes...")
 
+                has_pending_keyframes = (
+                    not Parameters.kLocalMappingOnSeparateThread
+                    and self.local_mapping.queue_size() > 0
+                )
+                if has_pending_keyframes:
+                    # Queued keyframes have tracking matches but may not have a spanning-tree parent yet.
+                    for keyframe in self.map.get_keyframes():
+                        if keyframe.get_parent() is None and keyframe not in self.map.keyframe_origins:
+                            keyframe.update_connections()
+
                 # Correct keyframes starting at map first keyframe
                 keyframes_to_check = deque(self.map.keyframe_origins)
                 visited = set(keyframes_to_check)
@@ -419,7 +431,9 @@ class GlobalBundleAdjustment:
                             )
                             continue
                         visited.add(child)
-                        if child.GBA_kf_id != self.loop_kf_id:
+                        if child.GBA_kf_id != self.loop_kf_id or (
+                            has_pending_keyframes and not child.is_Tcw_GBA_valid
+                        ):
                             # Only propagate if child was NOT optimized in current GBA
                             # if keyframe.Tcw_GBA is not None:
                             if keyframe.is_Tcw_GBA_valid:

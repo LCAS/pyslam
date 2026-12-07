@@ -343,14 +343,16 @@ class LocalMapping:
 
     # release the local mapping thread
     def release(self):
-        if not self.is_running:
+        separate_thread = Parameters.kLocalMappingOnSeparateThread
+        if separate_thread and not self.is_running:
             return
         with self.stop_mutex:
             self.stopped = False
             self.stop_requested = False
-            # emtpy the queue
-            while not self.queue.empty():
-                self.queue.get()
+            if separate_thread:
+                while not self.queue.empty():
+                    self.queue.get()
+            # In single-thread mode, tracking drains the retained queue after correction.
             self.set_idle(True)
             LocalMapping.print(f"LocalMapping: released...")
 
@@ -362,8 +364,14 @@ class LocalMapping:
         LocalMapping.print("LocalMapping: loop exit...")
 
     def step(self):
+        single_thread = not Parameters.kLocalMappingOnSeparateThread
+        if single_thread and (self.is_stopped() or self.is_stop_requested()):
+            # Tracking holds map.update_lock, which the correction needs before release().
+            self.set_idle(True)
+            return
+
         if self.map.num_keyframes() > 0:
-            if not self.stop_requested:
+            if single_thread or not self.stop_requested:
                 ret = self.pop_keyframe()  # blocking call
                 if ret is not None:
                     (self.kf_cur, self.img_cur, self.img_cur_right, self.depth_cur) = ret
