@@ -30,6 +30,7 @@ from typing import List
 
 from pyslam.config_parameters import Parameters
 from pyslam.local_features.feature_types import FeatureInfo
+from pyslam.slam.ksi_hooks import match_descriptors
 
 from pyslam.utilities.timer import TimerFps
 
@@ -151,6 +152,11 @@ class LoopDetectorVlad(LoopDetectorBase):
         else:
             return res.detach().cpu().numpy().reshape(1, -1)
 
+    def _local_descriptors(self, keyframe):
+        if self.local_feature_manager is not None:
+            return keyframe.des
+        return match_descriptors(keyframe)
+
     def run_task(self, task: LoopDetectorTask):
         LoopDetectorBase.print(
             f"LoopDetectorVlad: running task {task.keyframe_data.id}, entry_id = {self.entry_id}, task_type = {task.task_type.name}"
@@ -176,7 +182,7 @@ class LoopDetectorVlad(LoopDetectorBase):
                 f"LoopDetectorVlad: computing global descriptor for keyframe {keyframe.id}"
             )
             keyframe.g_des = self.compute_global_des(
-                keyframe.des, keyframe.img
+                self._local_descriptors(keyframe), keyframe.img
             )  # get global descriptor
 
         # print(f'LoopDetectorVlad: g_des = {keyframe.g_des}, type: {type(keyframe.g_des)}, shape: {keyframe.g_des.shape}, dim: {keyframe.g_des.dim()}')
@@ -220,7 +226,10 @@ class LoopDetectorVlad(LoopDetectorBase):
 
             # Compute reference BoW similarity score as the lowest score to a connected keyframe in the covisibility graph.
             min_score = self.compute_reference_similarity_score(
-                task, type(keyframe.g_des), score_fun=self.score
+                task,
+                type(keyframe.g_des),
+                score_fun=self.score,
+                local_descriptors=self._local_descriptors,
             )
             LoopDetectorBase.print(f"LoopDetectorVlad: min_score = {min_score}")
 

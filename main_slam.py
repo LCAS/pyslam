@@ -484,6 +484,15 @@ if __name__ == "__main__":
     if online_trajectory_writer:
         online_trajectory_writer.close_file()
 
+    # add_keyframe only logs a dead loop detector to loop_closing.log: fail the run instead of saving it as healthy.
+    if slam.loop_closing is not None:
+        try:
+            slam.loop_closing.loop_detecting_process.check_alive()
+        except RuntimeError as e:
+            print(e)
+            slam.quit()
+            sys.exit(1)
+
     # compute metrics on the estimated final trajectory
     try:
         est_poses, timestamps, ids = slam.get_final_trajectory()

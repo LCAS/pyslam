@@ -18,7 +18,6 @@
 """
 
 import os
-import time
 import math
 
 import multiprocessing as mp
@@ -26,6 +25,7 @@ import threading
 
 import numpy as np
 import cv2
+from collections import deque
 from enum import Enum
 import traceback
 import g2o
@@ -312,93 +312,88 @@ class GlobalBundleAdjustment:
 
         self._is_correcting.value = 1
 
-        # Send a stop signal to Local Mapping
-        # Avoid new keyframes are inserted while correcting the loop
-        self.local_mapping.request_stop()
-        # wait till local mapping is idle
-        self.local_mapping.wait_idle(timeout=1.0, print=print)
-        while self.local_mapping.queue_size() > 0:
-            time.sleep(0.1)
-            Printer.yellow(
-                f"GlobalBundleAdjustment: waiting for local mapping to be idle and queue to be empty..."
-            )
-
-        GlobalBundleAdjustment.print("GlobalBundleAdjustment: starting correction ...")
-        # get the updates from GBA results and put them in their temporary fields in the map
-        loop_kf_id = self.loop_kf_id
-        is_result_dict_queue_empty = (
-            self.result_dict_queue.empty()
-            if self.use_multiprocessing
-            else len(self.result_dict_queue) == 0
-        )
-        if is_result_dict_queue_empty:
-            Printer.red("GlobalBundleAdjustment: result_dict_queue is empty!")
-            raise Exception("GlobalBundleAdjustment: result_dict_queue is empty!")
-        result_dict = (
-            self.result_dict_queue.get()
-            if self.use_multiprocessing
-            else self.result_dict_queue.pop(0)
-        )
-        keyframe_updates = result_dict["keyframe_updates"]
-        point_updates = result_dict["point_updates"]
-
-        keyframes = self.map.get_keyframes()
-        points = self.map.get_points()
-
-        num_kf_updates = 0
-        num_pt_updates = 0
-
-        num_kf_without_updates = 0
-        num_pt_without_updates = 0
-
-        # put frames back
-        for kf in keyframes:
-            try:
-                T = keyframe_updates[kf.id]
-                kf.Tcw_GBA = T
-                kf.is_Tcw_GBA_valid = True
-                kf.GBA_kf_id = loop_kf_id
-                num_kf_updates += 1
-            except:
-                # print(f'GlobalBundleAdjustment: keyframe {kf.id} not in keyframe_updates')
-                num_kf_without_updates += 1
-                kf.is_Tcw_GBA_valid = False
-                kf.GBA_kf_id = -1
-
-        # put points back
-        for p in points:
-            try:
-                p.pt_GBA = point_updates[p.id]
-                p.is_pt_GBA_valid = True
-                p.GBA_kf_id = loop_kf_id
-                num_pt_updates += 1
-            except:
-                # print(f'GlobalBundleAdjustment: point {p.id} not in point_updates')
-                num_pt_without_updates += 1
-                p.is_pt_GBA_valid = False
-                p.GBA_kf_id = -1
-
-        GlobalBundleAdjustment.print(
-            f"GlobalBundleAdjustment: got {num_kf_updates} keyframe updates and {num_pt_updates} point updates after GBA."
-        )
-        GlobalBundleAdjustment.print(
-            f"GlobalBundleAdjustment: {num_kf_without_updates} keyframes without updates and {num_pt_without_updates} points without updates."
-        )
-
-        # Update all MapPoints and KeyFrames.
-        # Local Mapping was active during BA, that means that there might be new keyframes
-        # not included in the Global BA and they are not consistent with the updated map.
-        # We need to propagate the correction through the spanning tree.
         try:
-            # Get Map Mutex
+            self.local_mapping.request_stop()
+            pending = self.local_mapping.queue_size()
+            if pending:
+                print(f"LOCAL_MAPPING_PENDING_AT_CORRECTION n={pending}", flush=True)
+            self.local_mapping.wait_idle(timeout=1.0, print=print)
+
+            GlobalBundleAdjustment.print("GlobalBundleAdjustment: starting correction ...")
+            # get the updates from GBA results and put them in their temporary fields in the map
+            is_result_dict_queue_empty = (
+                self.result_dict_queue.empty()
+                if self.use_multiprocessing
+                else len(self.result_dict_queue) == 0
+            )
+            if is_result_dict_queue_empty:
+                Printer.red("GlobalBundleAdjustment: result_dict_queue is empty!")
+                raise Exception("GlobalBundleAdjustment: result_dict_queue is empty!")
+            result_dict = (
+                self.result_dict_queue.get()
+                if self.use_multiprocessing
+                else self.result_dict_queue.pop(0)
+            )
+            return self._apply_gba_result(result_dict["keyframe_updates"], result_dict["point_updates"])
+        finally:
+            self._is_correcting.value = 0
+            self.local_mapping.release()
+
+    def _apply_gba_result(self, keyframe_updates, point_updates):
+        loop_kf_id = self.loop_kf_id
+        try:
             with self.map.update_lock:
+                # Tracking can finish mapping more keyframes and points before we get the lock.
+                keyframes = self.map.get_keyframes()
+                points = self.map.get_points()
+
+                num_kf_updates = 0
+                num_pt_updates = 0
+
+                num_kf_without_updates = 0
+                num_pt_without_updates = 0
+
+                # put frames back
+                for kf in keyframes:
+                    try:
+                        T = keyframe_updates[kf.id]
+                        kf.Tcw_GBA = T
+                        kf.is_Tcw_GBA_valid = True
+                        kf.GBA_kf_id = loop_kf_id
+                        num_kf_updates += 1
+                    except:
+                        # print(f'GlobalBundleAdjustment: keyframe {kf.id} not in keyframe_updates')
+                        num_kf_without_updates += 1
+                        kf.is_Tcw_GBA_valid = False
+                        kf.GBA_kf_id = -1
+
+                # put points back
+                for p in points:
+                    try:
+                        p.pt_GBA = point_updates[p.id]
+                        p.is_pt_GBA_valid = True
+                        p.GBA_kf_id = loop_kf_id
+                        num_pt_updates += 1
+                    except:
+                        # print(f'GlobalBundleAdjustment: point {p.id} not in point_updates')
+                        num_pt_without_updates += 1
+                        p.is_pt_GBA_valid = False
+                        p.GBA_kf_id = -1
+
+                GlobalBundleAdjustment.print(
+                    f"GlobalBundleAdjustment: got {num_kf_updates} keyframe updates and {num_pt_updates} point updates after GBA."
+                )
+                GlobalBundleAdjustment.print(
+                    f"GlobalBundleAdjustment: {num_kf_without_updates} keyframes without updates and {num_pt_without_updates} points without updates."
+                )
 
                 print(f"GlobalBundleAdjustment: correcting keyframes...")
 
                 # Correct keyframes starting at map first keyframe
-                keyframes_to_check = list(self.map.keyframe_origins)
+                keyframes_to_check = deque(self.map.keyframe_origins)
+                visited = set(keyframes_to_check)
                 while keyframes_to_check:
-                    keyframe = keyframes_to_check.pop(0)
+                    keyframe = keyframes_to_check.popleft()
                     child_keyframes = keyframe.get_children()
                     Twc = keyframe.Twc()
 
@@ -410,6 +405,13 @@ class GlobalBundleAdjustment:
 
                     # propagate the correction to children
                     for child in child_keyframes:
+                        if child in visited:
+                            GlobalBundleAdjustment.print(
+                                f"GlobalBundleAdjustment: WARNING: revisiting keyframe {child.id} "
+                                f"from keyframe {keyframe.id}. Skipping spanning-tree edge."
+                            )
+                            continue
+                        visited.add(child)
                         if child.GBA_kf_id != self.loop_kf_id:
                             # Only propagate if child was NOT optimized in current GBA
                             # if keyframe.Tcw_GBA is not None:
@@ -428,7 +430,7 @@ class GlobalBundleAdjustment:
                 print(f"GlobalBundleAdjustment: correcting map points...")
 
                 # Correct MapPoints
-                for map_point in self.map.get_points():
+                for map_point in points:
                     if map_point.is_bad():
                         continue
 
@@ -460,10 +462,6 @@ class GlobalBundleAdjustment:
                         map_point.update_position(Rwc @ Xc + twc)
                     map_point.update_normal_and_depth()
 
-                self._is_correcting.value = 0
-
-                self.local_mapping.release()
-
                 GlobalBundleAdjustment.print(f"GlobalBundleAdjustment: map updated!")
                 return True
 
@@ -472,9 +470,6 @@ class GlobalBundleAdjustment:
             if kPrintTrackebackDetails:
                 traceback_details = traceback.format_exc()
                 GlobalBundleAdjustment.print(f"\t traceback details: {traceback_details}")
-
-        self._is_correcting.value = 0
-        self.local_mapping.release()
 
         return False
 
@@ -498,7 +493,6 @@ class GlobalBundleAdjustment:
             f"GlobalBundleAdjustment: starting global bundle adjustment with loop_kf_id {loop_kf_id}..."
         )
         is_running.value = 1
-        # time.sleep(0.1)
 
         timer = TimerFps("GlobalBundleAdjustment", is_verbose=kTimerVerbose)
         timer.start()

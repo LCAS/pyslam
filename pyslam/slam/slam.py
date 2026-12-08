@@ -332,10 +332,14 @@ class Slam(object):
             mk = t.num_matched_kps if t.num_matched_kps is not None else -1
             ni = t.num_inliers if t.num_inliers is not None else -1
             mp = t.num_matched_map_points if t.num_matched_map_points is not None else -1
-            print(
-                f"[R6 METRIC] frame={img_id} ts={timestamp if timestamp is not None else -1} "
-                f"state={st} matches={mk} inliers={ni} map_points={mp}",
-                flush=True,
+            # One write() syscall so progress output from other processes cannot split the line.
+            sys.stdout.flush()
+            os.write(
+                sys.stdout.fileno(),
+                (
+                    f"[R6 METRIC] frame={img_id} ts={timestamp if timestamp is not None else -1} "
+                    f"state={st} matches={mk} inliers={ni} map_points={mp}\n"
+                ).encode(),
             )
         return ret
 

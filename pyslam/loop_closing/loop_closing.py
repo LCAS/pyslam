@@ -546,6 +546,7 @@ class LoopCorrector:
 
     def correct_loop(self, current_keyframe: KeyFrame):
         LoopClosing.print(f"LoopCorrector: starting...")
+        stop_requested = False
         try:
             self.timer.start()
 
@@ -555,30 +556,28 @@ class LoopCorrector:
 
             # Send a stop signal to Local Mapping
             # Avoid new keyframes are inserted while correcting the loop
+            stop_requested = True
             self.local_mapping.request_stop()
+            pending = self.local_mapping.queue_size()
+            if pending:
+                print(f"LOCAL_MAPPING_PENDING_AT_CORRECTION n={pending}", flush=True)
 
             # wait till local mapping is idle
             self.local_mapping.wait_idle(print=print)
 
-            # ensure current keyframe is updated
-            current_keyframe.update_connections()
-
-            # retrieve keyframes connected to the current keyframe and compute corrected Sim3 pose by propagation
-            current_connected_keyframes = current_keyframe.get_connected_keyframes()
-            current_connected_keyframes.append(current_keyframe)
-
-            self.corrected_sim3_map = {}  # reset dictionary
-            self.non_corrected_sim3_map = {}  # reset dictionary
-
-            self.corrected_sim3_map[current_keyframe] = (
-                self.loop_geometry_checker.success_loop_kf_sim3_pose
-            )
-
-            LoopClosing.print(f"LoopCorrector: updating the map...")
-            Twc = current_keyframe.Twc()
-            Scw = self.loop_geometry_checker.success_loop_kf_sim3_pose
-
             with self.map.update_lock:
+                # Include any neighbours that tracking finished mapping while we waited for the lock.
+                current_keyframe.update_connections()
+                current_connected_keyframes = current_keyframe.get_connected_keyframes()
+                current_connected_keyframes.append(current_keyframe)
+
+                self.corrected_sim3_map = {}
+                self.non_corrected_sim3_map = {}
+
+                LoopClosing.print(f"LoopCorrector: updating the map...")
+                Twc = current_keyframe.Twc()
+                Scw = self.loop_geometry_checker.success_loop_kf_sim3_pose
+                self.corrected_sim3_map[current_keyframe] = Scw
                 # Iterate over all current connected keyframes and propagate the sim3 correction obtained on current keyframe
                 for connected_kfi in current_connected_keyframes:
                     Tiw = connected_kfi.Tcw()
@@ -718,9 +717,6 @@ class LoopCorrector:
                 self.GBA.quit()
                 self.GBA.start(loop_keyframe.kid)
 
-            # tell local mapping to restart in normal mode
-            self.local_mapping.release()
-
             self.timer.refresh()
             LoopClosing.print(
                 f"LoopCorrector: done - mean_graph_chi2_error: {self.mean_graph_chi2_error}, elapsed time: {self.timer.last_elapsed}"
@@ -731,6 +727,9 @@ class LoopCorrector:
             if kPrintTrackebackDetails:
                 traceback_details = traceback.format_exc()
                 LoopClosing.print(f"\t traceback details: {traceback_details}")
+        finally:
+            if stop_requested:
+                self.local_mapping.release()
 
 
 # LoopClosing is the main entry point for loop-closure.

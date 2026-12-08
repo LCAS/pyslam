@@ -31,6 +31,7 @@ from pyslam.config_parameters import Parameters
 from pyslam.local_features.feature_manager import feature_manager_factory
 from pyslam.local_features.feature_manager_configs import FeatureManagerConfigs
 from pyslam.local_features.feature_types import FeatureDescriptorTypes
+from pyslam.slam import ksi_hooks
 from pyslam.slam.feature_tracker_shared import SlamFeatureManagerInfo
 
 from .loop_detector_base import LoopDetectorBase
@@ -203,12 +204,13 @@ class LoopDetectorConfigs:
     _KSI_VLAD_DIR = os.path.abspath(
         os.path.join(os.path.dirname(__file__), "..", "..", "data", "vlad_vocab")
     )
+    _KSI_VLAD_OVERRIDE = os.environ.get("KSI_VLAD_VOCAB")
     VLAD_SUPERPOINT = dict(
         global_descriptor_type=GlobalDescriptorType.VLAD,
         local_feature_manager_config=None,
         local_descriptor_aggregation_type=LocalDescriptorAggregationType.VLAD,
         vocabulary_data=VocabularyData(
-            vocab_file_path=os.path.join(_KSI_VLAD_DIR, "vlad_superpoint_c8.pt"),
+            vocab_file_path=os.path.join(_KSI_VLAD_DIR, _KSI_VLAD_OVERRIDE or "vlad_superpoint_c8.pt"),
             descriptor_type=FeatureDescriptorTypes.SUPERPOINT,
             descriptor_dimension=256,
         ),
@@ -218,7 +220,7 @@ class LoopDetectorConfigs:
         local_feature_manager_config=None,
         local_descriptor_aggregation_type=LocalDescriptorAggregationType.VLAD,
         vocabulary_data=VocabularyData(
-            vocab_file_path=os.path.join(_KSI_VLAD_DIR, "vlad_ksi_c8.pt"),
+            vocab_file_path=os.path.join(_KSI_VLAD_DIR, _KSI_VLAD_OVERRIDE or "vlad_ksi_c8.pt"),
             descriptor_type=FeatureDescriptorTypes.KSI,
             descriptor_dimension=256,
         ),
@@ -403,6 +405,20 @@ def loop_detector_config_check(
         ) and (
             descriptor_type_to_check == FeatureDescriptorTypes.ORB2
             or descriptor_type_to_check == FeatureDescriptorTypes.ORB
+        ):
+            return
+        # SUPERPOINT and KSI_SP share identical 256-D SuperPoint weights/descriptors
+        _sp_types = (FeatureDescriptorTypes.SUPERPOINT, FeatureDescriptorTypes.KSI_SP)
+        if (
+            loop_detector.vocabulary_data.descriptor_type in _sp_types
+            and (
+                descriptor_type_to_check in _sp_types
+                or (
+                    ksi_hooks.KSI_MATCH_DES_SP
+                    and loop_detector.local_feature_manager is None
+                    and descriptor_type_to_check == FeatureDescriptorTypes.KSI
+                )
+            )
         ):
             return
         if descriptor_type_to_check != loop_detector.vocabulary_data.descriptor_type:

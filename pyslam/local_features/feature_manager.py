@@ -1169,7 +1169,7 @@ class FeatureManager:
         if (
             not self.need_color_image and frame.ndim > 2
         ):  # check if we have to convert to gray image
-            frame = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)  # pySLAM frames are BGR (cv2.imread)
         if self.use_pyramid_adaptor:
             # detection with pyramid adaptor (it can optionally include a block adaptor per level)
             kps = self.pyramid_adaptor.detect(frame, mask)
@@ -1214,7 +1214,7 @@ class FeatureManager:
         if (
             not self.need_color_image and frame.ndim > 2
         ):  # check if we have to convert to gray image
-            frame = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)  # pySLAM frames are BGR (cv2.imread)
         kps, des = self._feature_descriptor.compute(frame, kps)  # then, compute descriptors
         # filter keypoints
         filter_name = "NONE"
@@ -1245,7 +1245,7 @@ class FeatureManager:
         if (
             not self.need_color_image and frame.ndim > 2
         ):  # check if we have to convert to gray image
-            frame = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)  # pySLAM frames are BGR (cv2.imread)
         if self.use_pyramid_adaptor:
             # detectAndCompute with pyramid adaptor (it can optionally include a block adaptor per level)
             if self.force_multiscale_detect_and_compute:

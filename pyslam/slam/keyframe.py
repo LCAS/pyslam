@@ -44,6 +44,10 @@ if typing.TYPE_CHECKING:
 
 
 class KeyFrameGraph(object):
+    # Parent checks and both sides of a tree edge must change under the same lock.
+    _lock_spanning_tree = Lock()
+    _warned_parent_refusal = False
+
     def __init__(self):
         self._lock_connections = Lock()
         # spanning tree
@@ -76,7 +80,7 @@ class KeyFrameGraph(object):
         self._lock_connections = Lock()
 
     def to_json(self):
-        with self._lock_connections:
+        with self._lock_connections, self._lock_spanning_tree:
             return {
                 "parent": self.parent.id if self.parent is not None else None,
                 "children": [k.id for k in self.children],
@@ -152,41 +156,60 @@ class KeyFrameGraph(object):
         self.children.add(keyframe)
 
     def add_child(self, keyframe):
-        with self._lock_connections:
+        with self._lock_spanning_tree:
             self.add_child_no_lock_(keyframe)
 
     def erase_child_no_lock_(self, keyframe):
-        try:
-            self.children.remove(keyframe)
-        except:
-            pass
+        self.children.discard(keyframe)
 
     def erase_child(self, keyframe):
-        with self._lock_connections:
+        with self._lock_spanning_tree:
             self.erase_child_no_lock_(keyframe)
 
+    def _is_map_origin(self):
+        slam_map = getattr(self, "map", None)
+        return slam_map is not None and self in slam_map.keyframe_origins
+
     def set_parent_no_lock_(self, keyframe):
+        if keyframe is not None and self._is_map_origin():
+            return False
+
+        seen = {self}
+        ancestor = keyframe
+        while ancestor is not None:
+            if ancestor in seen:
+                if not self._warned_parent_refusal:
+                    self._warned_parent_refusal = True
+                    Printer.orange(
+                        f"KeyFrameGraph: WARNING: skipping parent {keyframe.id} "
+                        f"for keyframe {self.id} because its ancestry revisits keyframe {ancestor.id}"
+                    )
+                return False
+            seen.add(ancestor)
+            ancestor = ancestor.parent
+
+        if self.parent is not None and self.parent is not keyframe:
+            self.parent.erase_child_no_lock_(self)
         self.parent = keyframe
-        keyframe.add_child(self)
+        if keyframe is not None:
+            keyframe.add_child_no_lock_(self)
+            self.is_first_connection = False
+        return True
 
     def set_parent(self, keyframe):
-        with self._lock_connections:
-            if self == keyframe:
-                if __debug__:
-                    Printer.orange("KeyFrameGraph.set_parent - trying to set self as parent")
-                return
+        with self._lock_spanning_tree:
             self.set_parent_no_lock_(keyframe)
 
     def get_children(self):
-        with self._lock_connections:
+        with self._lock_spanning_tree:
             return self.children.copy()
 
     def get_parent(self):
-        with self._lock_connections:
+        with self._lock_spanning_tree:
             return self.parent
 
     def has_child(self, keyframe):
-        with self._lock_connections:
+        with self._lock_spanning_tree:
             return keyframe in self.children
 
     # ===============================
@@ -529,17 +552,13 @@ class KeyFrame(Frame, KeyFrameGraph):
                 self.ordered_keyframes_weights = OrderedDict([(kf_max, w_max)])
                 kf_max.add_connection_no_lock_(self, w_max)
 
-            # update spanning tree
-            # we need to avoid setting the parent to None or self or a bad keyframe
-            if (
-                self.is_first_connection
-                and self.kid != 0
-                and kf_max is not None
-                and kf_max != self
-                and not kf_max.is_bad()
-            ):
-                self.set_parent_no_lock_(kf_max)
-                self.is_first_connection = False
+            with self._lock_spanning_tree:
+                if self.is_first_connection and self.kid != 0 and not self._is_map_origin():
+                    for candidate, _ in covisible_keyframes:
+                        if candidate is None or candidate._is_bad:
+                            continue
+                        if self.set_parent_no_lock_(candidate):
+                            break
         # print('ordered_keyframes_weights: ', self.ordered_keyframes_weights)
 
     def Tcp(self):
@@ -565,7 +584,7 @@ class KeyFrame(Frame, KeyFrameGraph):
 
     def set_bad(self):
         with self._lock_connections:
-            if not self.kid:  # check if kid is not None and not 0
+            if not self.kid or self._is_bad or self.get_parent() is None:
                 return
 
             if self.not_to_erase:
@@ -583,58 +602,41 @@ class KeyFrame(Frame, KeyFrameGraph):
 
             self.reset_covisibility()
 
-            # --- 3. Update the spanning tree ---
-            # Each children must be connected to a new parent
-
-            assert self.parent is not None
-            parent_candidates = {self.parent}
-
-            # Prevent infinite loop due to malformed graph
-            max_iters = len(self.children) * 100
-            iters = 0
-
-            # Reassign children based on covisibility weights
-            remaining_children = list(self.children)
-            self.children.clear()
-
-            while remaining_children and iters < max_iters:
-                iters += 1
-                best_child = None
-                best_parent = None
-                max_weight = -1
-
-                for kf_child in remaining_children:
-                    if kf_child.is_bad():
-                        continue
-
-                    covisibles = kf_child.get_covisible_keyframes_no_lock_()
-                    # Intersect with parent candidates
-                    for candidate in parent_candidates:
-                        if candidate in covisibles:
-                            w = kf_child.get_weight_no_lock_(candidate)
-                            if w > max_weight:
-                                best_child = kf_child
-                                best_parent = candidate
-                                max_weight = w
-
-                if best_child and best_parent:
-                    best_child.set_parent_no_lock_(best_parent)
-                    parent_candidates.add(best_child)
-                    remaining_children.remove(best_child)
-                else:
-                    break  # No valid parent found; exit
-
-                if iters >= max_iters:
-                    Printer.orange("KeyFrame: set_bad - max iterations reached")
-
-            # --- 4. Reassign unconnected children to original parent ---
-            for kf_child in remaining_children:
-                kf_child.set_parent_no_lock_(self.parent)
-
-            # --- 5. Cleanup ---
-            self.parent.erase_child_no_lock_(self)
-            self._pose_Tcp.update(self.Tcw() @ self.parent.Twc())
-            self._is_bad = True
+            with self._lock_spanning_tree:
+                self._reassign_children_no_lock_()
+                self.parent.erase_child_no_lock_(self)
+                self._pose_Tcp.update(self.Tcw() @ self.parent.Twc())
+                self._is_bad = True
 
         if self.map is not None:
             self.map.remove_keyframe(self)
+
+    def _reassign_children_no_lock_(self):
+        parent_candidates = {self.parent}
+        remaining_children = [child for child in self.children if child.parent is self]
+
+        while remaining_children:
+            best_child = None
+            best_parent = None
+            max_weight = -1
+
+            for child in remaining_children:
+                if child._is_bad:
+                    continue
+                covisibles = child.get_covisible_keyframes_no_lock_()
+                for candidate in parent_candidates:
+                    if candidate in covisibles:
+                        weight = child.get_weight_no_lock_(candidate)
+                        if weight > max_weight:
+                            best_child = child
+                            best_parent = candidate
+                            max_weight = weight
+
+            if best_child is None or not best_child.set_parent_no_lock_(best_parent):
+                break
+            parent_candidates.add(best_child)
+            remaining_children.remove(best_child)
+
+        for child in remaining_children:
+            child.set_parent_no_lock_(self.parent)
+        self.children.clear()

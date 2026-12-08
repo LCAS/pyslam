@@ -33,6 +33,7 @@ from pyslam.config_parameters import Parameters
 from pyslam.local_features.feature_types import FeatureInfo
 
 from pyslam.slam import KeyFrame, Frame
+from pyslam.slam import ksi_hooks
 
 import torch.multiprocessing as mp
 import logging
@@ -87,6 +88,8 @@ class LoopDetectKeyframeData:
         self.sizes = keyframe.sizes if keyframe is not None else []
         self.octaves = keyframe.octaves if keyframe is not None else []
         self.des = keyframe.des if keyframe is not None else []
+        if ksi_hooks.KSI_MATCH_DES_SP:
+            self.des_sp = getattr(keyframe, "des_sp", None)
 
         self.img = img if img is not None else (keyframe.img if keyframe is not None else None)
         _cam = getattr(keyframe, "camera", None) if keyframe is not None else None
@@ -330,7 +333,9 @@ class LoopDetectorBase:
     def run_task(self, task: LoopDetectorTask):
         return None
 
-    def compute_reference_similarity_score(self, task: LoopDetectorTask, vector_type, score_fun):
+    def compute_reference_similarity_score(
+        self, task: LoopDetectorTask, vector_type, score_fun, *, local_descriptors=None
+    ):
         # Compute reference BoW similarity score.
         # This is the lowest score to a connected keyframe in the covisibility graph.
         # Loop candidates must have a higher similarity than this
@@ -360,7 +365,8 @@ class LoopDetectorBase:
                 LoopDetectorBase.print(
                     f"LoopDetectorBase: computing global descriptor for keyframe {cov_kf.id}"
                 )
-                cov_kf.g_des = self.compute_global_des(cov_kf.des, cov_kf.img)
+                local_des = cov_kf.des if local_descriptors is None else local_descriptors(cov_kf)
+                cov_kf.g_des = self.compute_global_des(local_des, cov_kf.img)
             if cov_kf.g_des is not None:
                 if not isinstance(cov_kf.g_des, vector_type):
                     # print(f'LoopDetectorBase: covisible keyframe {cov_kf.id} converting g_des from {type(cov_kf.g_des)} to type {vector_type}')

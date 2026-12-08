@@ -164,7 +164,13 @@ class LoopDetectingProcess:
         if MultiprocessingManager.is_start_method_spawn():
             time.sleep(3)  # give a bit of time for the process to start and initialize
 
+    def check_alive(self):
+        # A dead child otherwise just makes pop_output time out, i.e. a silent "no loops" run.
+        if getattr(self, "process", None) is not None and not self.process.is_alive():
+            raise RuntimeError(f"LoopDetectingProcess died (exitcode={self.process.exitcode})")
+
     def is_ready(self):
+        self.check_alive()
         return self.is_running.value == 1 and self.is_looping.value == 1
 
     def save(self, path):
@@ -464,6 +470,7 @@ class LoopDetectingProcess:
 
     def add_task(self, task: LoopDetectorTask):
         if self.is_running.value == 1:
+            self.check_alive()
             with self.q_in_condition:
                 self.q_in.put(task)
                 self.q_in_condition.notify_all()

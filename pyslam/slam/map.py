@@ -1022,17 +1022,18 @@ class Map(object):
                 for kf in self.keyframes:
                     self.keyframes_map[kf.id] = kf
 
-                # recover keyframe origins from keyframe map
-                self.keyframe_origins = [
+                # Older maps may have assigned a parent to an origin after a reset.
+                self.keyframe_origins = OrderedSet(
                     self.keyframes_map[kfjson["id"]]
                     for kfjson in loaded_json["keyframe_origins"]
                     if kfjson["id"] in self.keyframes_map
-                ]
+                )
+                for origin in self.keyframe_origins:
+                    origin.set_parent(None)
 
                 self.frames = deque(self.frames, maxlen=kMaxLenFrameDeque)
                 self.keyframes = OrderedSet(self.keyframes)
                 self.points = set(self.points)
-                self.keyframe_origins = OrderedSet(self.keyframe_origins)
 
                 self.reloaded_session_map_info = ReloadedSessionMapInfo(
                     len(self.keyframes),

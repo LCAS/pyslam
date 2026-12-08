@@ -35,7 +35,9 @@ from .rotation_histogram import RotationHistogram
 from .ksi_hooks import (
     ksi_accept_sp_fallback,
     ksi_gate_projection_candidate,
+    match_descriptors,
     match_frame_pair,
+    mp_descriptor_distance,
 )
 
 from pyslam.utilities.geom_2views import computeF12, check_dist_epipolar_line
@@ -178,7 +180,6 @@ def _search_frame_by_projection(
 
     scale_factors = FeatureTrackerShared.feature_manager.scale_factors
 
-    cur_des = f_cur.des
     cur_des_sp = getattr(f_cur, "des_sp", None)
     cur_sem_class = getattr(f_cur, "kps_sem_class", None)
     use_sem_gate = Parameters.kUseKsiSemanticProjectionGate and cur_sem_class is not None
@@ -248,7 +249,7 @@ def _search_frame_by_projection(
             if not ok_sem:
                 continue
 
-            descriptor_dist = p_ref.min_des_distance(cur_des[kd_idx])
+            descriptor_dist = mp_descriptor_distance(p_ref, f_cur, kd_idx)
             if descriptor_dist < best_dist:
                 best_dist = descriptor_dist
                 best_k_idx = kd_idx
@@ -389,7 +390,7 @@ def _search_keyframe_by_projection(
             if not ok_sem:
                 continue
 
-            descriptor_dist = mp.min_des_distance(f_cur.des[idx2])
+            descriptor_dist = mp_descriptor_distance(mp, f_cur, idx2)
 
             if descriptor_dist < best_dist:
                 best_dist2 = best_dist
@@ -473,7 +474,6 @@ def _search_map_by_projection(
     found_pts_count = 0
     found_pts_fidxs = []  # idx of matched points in current frame
 
-    cur_des = f_cur.des
     cur_des_sp = getattr(f_cur, "des_sp", None)
     cur_sem_class = getattr(f_cur, "kps_sem_class", None)
     use_sem_gate = Parameters.kUseKsiSemanticProjectionGate and cur_sem_class is not None
@@ -513,7 +513,7 @@ def _search_map_by_projection(
             if not ok_sem:
                 continue
 
-            descriptor_dist = p.min_des_distance(cur_des[kd_idx])
+            descriptor_dist = mp_descriptor_distance(p, f_cur, kd_idx)
 
             if descriptor_dist < best_dist:
                 best_dist2 = best_dist
@@ -686,7 +686,7 @@ def _search_more_map_points_by_projection(
             if use_sem_gate and int(cur_sem_class[kd_idx]) != mp_sem_cls:
                 continue
 
-            descriptor_dist = p.min_des_distance(f_cur.des[kd_idx])
+            descriptor_dist = mp_descriptor_distance(p, f_cur, kd_idx)
 
             if descriptor_dist < best_dist:
                 best_dist = descriptor_dist
@@ -765,7 +765,6 @@ def _search_and_fuse(
     octaves = keyframe.octaves
     kpsu = keyframe.kpsu
     kps_ur = keyframe.kps_ur if do_stereo_check else None
-    des = keyframe.des
     kf_sem_class = getattr(keyframe, "kps_sem_class", None)
     use_sem_gate = Parameters.kUseKsiSemanticProjectionGate and kf_sem_class is not None
 
@@ -832,7 +831,7 @@ def _search_and_fuse(
             if use_sem_gate and int(kf_sem_class[kd_idx]) != mp_sem_cls:
                 continue
 
-            descriptor_dist = p.min_des_distance(des[kd_idx])
+            descriptor_dist = mp_descriptor_distance(p, keyframe, kd_idx)
             # print('p[%d] descriptor_dist %f **********************************' % (i,descriptor_dist))
 
             # if descriptor_dist < max_descriptor_distance and descriptor_dist < best_dist:
@@ -967,7 +966,7 @@ def _search_and_fuse_for_loop_correction(
                 # print('p[%d] wrong predicted level **********************************' % (i))
                 continue
 
-            descriptor_dist = p.min_des_distance(keyframe.des[kd_idx])
+            descriptor_dist = mp_descriptor_distance(p, keyframe, kd_idx)
             # print('p[%d] descriptor_dist %f **********************************' % (i,descriptor_dist))
 
             if descriptor_dist < best_dist:
@@ -1090,7 +1089,7 @@ def _search_by_sim3(
                 if (kp_level < predicted_level - 1) or (kp_level > predicted_level):
                     continue
 
-                dist = mp1.min_des_distance(kf2.des[kd2_idx])
+                dist = mp_descriptor_distance(mp1, kf2, kd2_idx)
 
                 if dist < best_dist:
                     best_dist = dist
@@ -1127,7 +1126,7 @@ def _search_by_sim3(
                 if (kp_level < predicted_level - 1) or (kp_level > predicted_level):
                     continue
 
-                dist = mp2.min_des_distance(kf1.des[kd1_idx])
+                dist = mp_descriptor_distance(mp2, kf1, kd1_idx)
 
                 if dist < best_dist:
                     best_dist = dist
@@ -1237,8 +1236,12 @@ def _search_frame_for_triangulation(
     valid_idxs2 = idxs2[valid_matches]
 
     # Vectorized descriptor distance computation
-    des1_valid = kf1.des[valid_idxs1]
-    des2_valid = kf2.des[valid_idxs2]
+    if getattr(kf1, "des_sp", None) is not None and getattr(kf2, "des_sp", None) is not None:
+        des1, des2 = match_descriptors(kf1), match_descriptors(kf2)
+    else:
+        des1, des2 = kf1.des, kf2.des
+    des1_valid = des1[valid_idxs1]
+    des2_valid = des2[valid_idxs2]
     descriptor_dists = FeatureTrackerShared.descriptor_distances(des1_valid, des2_valid)
 
     # Filter by descriptor distance

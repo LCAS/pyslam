@@ -220,7 +220,10 @@ class LocalMappingCore:
 
             if remove_kf:
                 # check if the keyframe is too close in time to its parent
-                delta_time_parent = abs(kf.timestamp - kf.parent.timestamp)
+                parent = kf.get_parent()
+                if parent is None:
+                    continue
+                delta_time_parent = abs(kf.timestamp - parent.timestamp)
                 LocalMappingCore.print(
                     f"kf {kf.id} to remove: delta time parent: {delta_time_parent}"
                 )
